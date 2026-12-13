@@ -543,7 +543,7 @@ fn custom_page() -> Page {
         subtitle: "Personalize PixelPerch with hxru's custom features",
         colour: Rgba(0x82, 0x6C, 0xE8, 0xFF),
         rows: vec![
-            row("Show dock background", "Show the glass layer and its border", toggle("custom", "dock_background", |c| c.custom.dock_background && !c.custom.dock_transparent)),
+            row("Dock background mode", "Adaptive shows glass over maximized windows", Control::Choice { table: "custom", key: "dock_background_mode", options: &[("always", "Always"), ("never", "Never"), ("adaptive", "Adaptive")], get: |c| c.custom.dock_mode().name() }),
             row("Show icon background", "Show hover and active app highlights", toggle("custom", "icon_background", |c| c.custom.icon_background)),
             row("Background opacity", "", slider("custom", "dock_opacity", 0.0, 100.0, 5.0, "%", |c| c.custom.dock_opacity.min(100) as f32)),
             row("Show border", "Show the dock rim when the background is visible", toggle("custom", "dock_border", |c| c.custom.dock_border)),

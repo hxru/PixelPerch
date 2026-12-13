@@ -284,10 +284,24 @@ impl IslandVisual {
     pub fn set_background_opacity(&self, opacity: f32) -> Result<()> {
         let opacity = opacity.clamp(0.0, 1.0);
         for layer in [&self.backdrop, &self.tint] {
+            layer.StopAnimation(&HSTRING::from("Opacity"))?;
             layer.SetOpacity(opacity)?;
             layer.SetIsVisible(opacity > 0.0)?;
         }
         self.shoulders.set_background_opacity(opacity)
+    }
+
+    /// Compositor-only fade, never changes the dock geometry or content.
+    pub fn fade_background(&self, opacity: f32) -> Result<()> {
+        let opacity = opacity.clamp(0.0, 1.0);
+        for layer in [&self.backdrop, &self.tint] {
+            layer.SetIsVisible(true)?;
+            let a = self.dev_compositor.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(1.0, opacity)?;
+            a.SetDuration(TimeSpan { duration: 1_800_000 })?;
+            layer.StartAnimation(&HSTRING::from("Opacity"), &a)?;
+        }
+        self.shoulders.fade_background(opacity)
     }
 
     /// Shows or hides the whole island (fullscreen apps, tray "Pause").

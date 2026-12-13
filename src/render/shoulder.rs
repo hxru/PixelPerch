@@ -161,8 +161,22 @@ impl Shoulders {
     pub fn set_background_opacity(&self, opacity: f32) -> Result<()> {
         for p in &self.pieces {
             for layer in [&p.backdrop, &p.tint] {
+                layer.StopAnimation(&HSTRING::from("Opacity"))?;
                 layer.SetOpacity(opacity)?;
                 layer.SetIsVisible(opacity > 0.0)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fade_background(&self, opacity: f32) -> Result<()> {
+        for p in &self.pieces {
+            for layer in [&p.backdrop, &p.tint] {
+                layer.SetIsVisible(true)?;
+                let a = self.c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(1.0, opacity)?;
+                a.SetDuration(windows::Foundation::TimeSpan { duration: 1_800_000 })?;
+                layer.StartAnimation(&HSTRING::from("Opacity"), &a)?;
             }
         }
         Ok(())

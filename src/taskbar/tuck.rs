@@ -113,11 +113,15 @@ impl Host {
             let busy = self.in_use(i);
             let next = self.bars[i].hiding.set_cover(cover, busy).set_panel(panel_here(&screen.id), busy);
             self.apply_hiding(i, next);
-            let full = wants_full(self.cfg.width, here.iter().any(|s| s.maximised));
-            if self.bars[i].full != full {
-                self.bars[i].full = full;
-                self.redraw(i);
-            }
+            let maximized = here.iter().take_while(|s| !monitors::is_desktop(&s.class)).any(|s| s.maximised);
+            let full = wants_full(self.cfg.width, maximized);
+            let resize = self.bars[i].full != full;
+            self.bars[i].full = full;
+            let background_changed = match self.bars[i].update_adaptive_background(maximized, &self.custom) {
+                Ok(changed) => changed,
+                Err(e) => { log::debug(&format!("adaptive dock background failed: {e}")); false }
+            };
+            if resize || background_changed { self.redraw(i); }
         }
     }
 

@@ -649,11 +649,11 @@ impl App {
         self.clear_smart_region();
         self.smart.reset();
         let now = Self::now_ms();
-        let current = self.popups.current(now);
+        let current = self.popups.current(now).cloned();
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
-        let clickable = app_of_popup(current).is_some();
-        let showing = current.map(PopupKind::size);
+        let clickable = app_of_popup(current.as_ref()).is_some();
+        let showing = current.as_ref().map(PopupKind::size);
         if self.size != SizeClass::Expanded {
             overlay::set_click_through(self.hwnd(), !clickable);
         }
@@ -670,18 +670,22 @@ impl App {
             }
             return;
         };
-        if self.size != size {
+        let target = self.popup_target(size, current.as_ref());
+        if self.size != size || self.target_rect != target {
             let _ = self.visual.set_content_opacity(0.0);
             let _ = self.visual.set_bars(None);
             if let Err(e) = self.place(size, true) {
                 log::debug(&format!("popup place failed: {e}"));
                 return;
             }
+            // Popup content must start at the new origin even when shrinking.
+            let _ = self.visual.settle_content();
             self.redraw();
             let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
         } else {
             self.redraw();
         }
+        self.update_bars();
         if let Some(deadline) = self.popups.deadline() {
             let wait = deadline.saturating_sub(now).max(1) as u32;
             unsafe {
@@ -692,6 +696,7 @@ impl App {
 
     /// Back to the closed island from a popup.
     fn close_popup(&mut self) {
+        let _ = self.visual.set_bars(None);
         let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
         if let Err(e) = self.place(self.rest_size(), true) {
             log::debug(&format!("popup close failed: {e}"));
@@ -803,6 +808,22 @@ impl App {
         self.visual.resize_content(&self.dev, (w * s).ceil(), (h * s).ceil())
     }
 
+    fn music_volume(&self, kind: Option<&PopupKind>) -> bool {
+        matches!(kind, Some(PopupKind::Volume { .. })) && self.panels.iter().any(|p| p.live().is_some())
+    }
+
+    fn popup_target(&self, size: SizeClass, kind: Option<&PopupKind>) -> RectI {
+        let mut target = island_rect(self.island_area(), self.monitor.scale, &self.lyric_island(), size);
+        if size == SizeClass::Level && self.music_volume(kind) {
+            let width = (self.lyric_island().collapsed_w.max(330.0) * self.monitor.scale).round() as i32;
+            let w = width.min(self.island_frame(self.island_area()).width());
+            let center = target.left + target.width() / 2;
+            target.left = center - w / 2;
+            target.right = target.left + w;
+        }
+        target
+    }
+
     /// Moves/resizes the island to `size` on the current monitor.
     ///
     /// The window stays where it is (`frame_rect`, room for every size) and
@@ -814,7 +835,8 @@ impl App {
         let island = &effective;
         let scale = self.monitor.scale;
         let area = self.island_area();
-        let target = island_rect(area, scale, island, size);
+        let popup_kind = self.popups.current(Self::now_ms()).cloned();
+        let target = self.popup_target(size, popup_kind.as_ref());
         let (radius, hang, shoulder) = shape_of(island, size, scale);
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
         let frame = self.island_frame(area);
@@ -891,7 +913,7 @@ impl App {
     fn redraw(&mut self) {
         let theme = self.cfg.current.active_theme().clone();
         let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
-        let cw = if self.size == SizeClass::Collapsed { self.target_rect.width() as f32 / self.monitor.scale } else { cw };
+        let cw = if self.size == SizeClass::Collapsed || self.size.is_popup() { self.target_rect.width() as f32 / self.monitor.scale } else { cw };
         // Draw inside the body: a hanging notch's shoulders take the outer columns.
         let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
         let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };
@@ -936,7 +958,19 @@ impl App {
                 }
                 SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
-                        popup::draw(p, full, k);
+                        if matches!(k, PopupKind::Volume { .. }) && live.is_some() && full.w >= 270.0 {
+                            let l = live.as_ref().unwrap();
+                            let art = RectF { x: full.x + LIVE_PAD, y: (full.h - LIVE_ART) / 2.0, w: LIVE_ART, h: LIVE_ART };
+                            match &l.art {
+                                Some(bmp) => p.image(bmp, art, 7.0),
+                                None => p.icon('\u{E8D6}', art, 13.0, l.color),
+                            }
+                            let x = art.x + art.w + 3.0;
+                            let right = full.x + full.w - LIVE_PAD - LIVE_BARS_W - 8.0;
+                            popup::draw(p, RectF { x, y: 0.0, w: right - x, h: full.h }, k);
+                        } else {
+                            popup::draw(p, full, k);
+                        }
                     }
                 }
                 SizeClass::Collapsed if live.is_some() => {
@@ -1040,12 +1074,15 @@ impl App {
     /// Equaliser bars on the closed pill while something plays.
     fn update_bars(&mut self) {
         let live = self.panels.iter().find_map(|p| p.live());
-        let show = self.size == SizeClass::Collapsed && !self.paused && self.presence != Presence::Hidden;
+        let popup = self.popups.current(Self::now_ms()).cloned();
+        let music_volume = self.size == SizeClass::Level && self.music_volume(popup.as_ref())
+            && self.target_rect.width() as f32 / self.monitor.scale - 2.0 * crate::layout::shoulder_dip(&self.cfg.current.island, self.size) >= 270.0;
+        let show = (self.size == SizeClass::Collapsed || music_volume) && !self.paused && self.presence != Presence::Hidden;
         let place = match (show, live) {
             (true, Some(l)) => {
-                let (_, h) = island_size_dip(&self.cfg.current.island, SizeClass::Collapsed);
+                let (_, h) = island_size_dip(&self.cfg.current.island, self.size);
                 let w = self.target_rect.width() as f32 / self.monitor.scale;
-                let sh = crate::layout::shoulder_dip(&self.cfg.current.island, SizeClass::Collapsed);
+                let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
                 let s = self.monitor.scale;
                 Some(((w - sh - LIVE_PAD - 4.0 - LIVE_BARS_W) * s, (h - LIVE_BARS_H) / 2.0 * s, LIVE_BARS_H * s, s, l.color))
             }

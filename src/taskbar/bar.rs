@@ -245,6 +245,8 @@ pub struct Bar {
     /// How large the app icons are, as far as the thickness allows.
     icons: f32,
     show_border: bool,
+    background_opacity: f32,
+    maximized_background: bool,
     icon_background: bool,
     gap: f32,
     /// The edge a notch dock hangs from; `None` for an island.
@@ -399,6 +401,8 @@ impl Bar {
             thick,
             icons: icon_scale(cfg.icon_scale(), thick),
             show_border: true,
+            background_opacity: 1.0,
+            maximized_background: false,
             icon_background: true,
             gap,
             hang,
@@ -711,11 +715,29 @@ impl Bar {
             self.lens = Lens::default();
             self.place(dev)?;
         }
-        self.show_border = custom.show_dock_border();
         self.icon_background = custom.icon_background;
         if !self.icon_background { self.visual.set_highlight(None, 0.0, Rgba(0, 0, 0, 0))?; }
         self.visual.set_theme(theme)?;
-        self.visual.set_background_opacity(custom.background_opacity())
+        let opacity = custom.background_opacity_for(self.maximized_background);
+        self.background_opacity = opacity;
+        self.show_border = custom.dock_border && opacity > 0.0;
+        self.visual.set_background_opacity(opacity)
+    }
+
+    /// The visible maximized state on this dock's own monitor.
+    pub fn update_adaptive_background(&mut self, maximized: bool, custom: &crate::config::CustomCfg) -> Result<bool> {
+        self.maximized_background = maximized;
+        let opacity = custom.background_opacity_for(maximized);
+        let border = custom.dock_border && opacity > 0.0;
+        if self.background_opacity == opacity && self.show_border == border { return Ok(false); }
+        if custom.dock_mode() == crate::config::DockBackgroundMode::Adaptive {
+            self.visual.fade_background(opacity)?;
+        } else {
+            self.visual.set_background_opacity(opacity)?;
+        }
+        self.background_opacity = opacity;
+        self.show_border = border;
+        Ok(true)
     }
 
     /// Ease the pointer's position too, using the existing dock timer.

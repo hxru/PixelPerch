@@ -756,12 +756,23 @@ impl LyricAnimation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockBackgroundMode { Always, Never, Adaptive }
+
+impl DockBackgroundMode {
+    pub fn name(self) -> &'static str {
+        match self { Self::Always => "always", Self::Never => "never", Self::Adaptive => "adaptive" }
+    }
+}
+
 /// Preferences exclusive to the hxru custom edition.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CustomCfg {
     pub dock_transparent: bool,
     pub dock_background: bool,
+    pub dock_background_mode: Option<DockBackgroundMode>,
     pub icon_background: bool,
     pub brightness_secondary: bool,
     pub dock_opacity: u32,
@@ -782,7 +793,7 @@ pub struct CustomCfg {
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_background: true, icon_background: true, brightness_secondary: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
+        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, icon_background: true, brightness_secondary: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
     }
 }
 
@@ -801,10 +812,31 @@ fn custom_dock_preferences_keep_original_defaults_and_override_opacity() {
     assert_eq!(CustomCfg { dock_opacity: 999, ..CustomCfg::default() }.background_opacity(), 1.0);
 }
 
+#[cfg(test)]
+#[test]
+fn adaptive_dock_background_uses_window_state_and_preserves_legacy_preference() {
+    let c = parse("[custom]\ndock_background = false\n").unwrap().custom;
+    assert_eq!(c.dock_mode(), DockBackgroundMode::Never);
+    let c = parse("[custom]\ndock_background = false\ndock_background_mode = \"adaptive\"\ndock_opacity = 65\n").unwrap().custom;
+    assert_eq!(c.background_opacity_for(false), 0.0);
+    assert_eq!(c.background_opacity_for(true), 0.65);
+}
+
 impl CustomCfg {
-    pub fn background_opacity(&self) -> f32 {
-        if self.dock_transparent || !self.dock_background { 0.0 } else { self.dock_opacity.min(100) as f32 / 100.0 }
+    pub fn dock_mode(&self) -> DockBackgroundMode {
+        self.dock_background_mode.unwrap_or(if self.dock_transparent || !self.dock_background { DockBackgroundMode::Never } else { DockBackgroundMode::Always })
     }
+
+    pub fn background_opacity_for(&self, maximized: bool) -> f32 {
+        let show = match self.dock_mode() {
+            DockBackgroundMode::Always => true,
+            DockBackgroundMode::Never => false,
+            DockBackgroundMode::Adaptive => maximized,
+        };
+        if show { self.dock_opacity.min(100) as f32 / 100.0 } else { 0.0 }
+    }
+
+    pub fn background_opacity(&self) -> f32 { self.background_opacity_for(false) }
 
     pub fn show_dock_border(&self) -> bool {
         self.dock_border && self.background_opacity() > 0.0
