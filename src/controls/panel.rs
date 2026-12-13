@@ -448,6 +448,7 @@ fn pages(n: usize) -> usize {
 
 pub struct ControlsPanel {
     service: Option<Service>,
+    brightness_secondary: bool,
     state: Option<ControlsState>,
     dragging: Option<(Slider, f32)>,
     last_send: Option<u64>,
@@ -464,6 +465,7 @@ impl ControlsPanel {
     pub fn new() -> Self {
         ControlsPanel {
             service: None,
+            brightness_secondary: false,
             state: None,
             dragging: None,
             last_send: None,
@@ -565,7 +567,8 @@ impl ControlsPanel {
         let ico = RectF { x: r.x + 10.0, y: r.y + 10.0, w: 28.0, h: 28.0 };
         p.round_rect(ico, 14.0, fade(theme.text, 0x18));
         p.icon(GLYPH_SUN, ico, 13.0, if has { theme.text } else { theme.subtext });
-        heading(p, r, ico, tr("Brightness"), has.then(|| percent(level)).as_deref());
+        let label = format!("{} · {}", tr("Brightness"), if self.brightness_secondary { "2" } else { "1" });
+        heading(p, r, ico, &label, has.then(|| percent(level)).as_deref());
         let bar = RectF { x: r.x + 14.0, y: ico.y + ico.h + 6.0, w: r.w - 28.0, h: 16.0 };
         if has {
             draw_slider(p, bar, level, true, Slider::Brightness, true, hits);
@@ -955,7 +958,19 @@ impl Panel for ControlsPanel {
 
     fn on_open(&mut self, ctx: &mut Ctx) {
         if self.service.is_none() {
-            self.service = Some(Service::start(ctx.tx.clone()));
+            self.brightness_secondary = ctx.cfg.custom.brightness_secondary;
+            self.state = None;
+            self.service = Some(Service::start(ctx.tx.clone(), self.brightness_secondary));
+        }
+    }
+
+    fn on_config(&mut self, ctx: &mut Ctx) {
+        let secondary = ctx.cfg.custom.brightness_secondary;
+        if self.brightness_secondary != secondary {
+            self.brightness_secondary = secondary;
+            self.dragging = None;
+            if let Some(st) = &mut self.state { st.brightness = None; }
+            self.act(ControlAction::BrightnessTarget(secondary));
         }
     }
 
@@ -1095,13 +1110,7 @@ impl Panel for ControlsPanel {
                 st.mic_muted = Some(*m);
                 true
             }
-            AppEvent::Brightness(b) => {
-                let Some(st) = &mut self.state else { return false };
-                if !matches!(self.dragging, Some((Slider::Brightness, _))) {
-                    st.brightness = Some(f32::from(*b) / 100.0);
-                }
-                true
-            }
+            AppEvent::Brightness(_) => false, // Service reads the selected monitor, not an unscoped OS event.
             _ => false,
         }
     }

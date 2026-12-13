@@ -635,25 +635,30 @@ impl Bar {
         let swell = self.lens_style.rest_swell() + bump(&self.lens);
         let button = BUTTON_W * self.icons;
         let parts = layout_dock(self.thick + swell, span, vertical, contents, button);
-        let parts = if self.lens_style.enabled && self.lens_style.displace {
-            let room = (span - parts.len).max(0.0).min(button * self.lens_style.growth * (self.lens_style.reach + 1.0));
-            let total = if self.full { span.max(parts.len + room) } else { parts.len + room };
-            let target = self.dock_for(total, swell);
-            let origin = if vertical { target.top - self.rect.top } else { target.left - self.rect.left };
+        let base_len = if self.full { span.max(parts.len) } else { parts.len };
+        let room = if self.lens_style.enabled && self.lens_style.displace {
+            (span - parts.len).max(0.0).min(button * self.lens_style.growth * (self.lens_style.reach + 1.0))
+        } else { 0.0 };
+        let parts = if room > 0.0 {
+            let target = self.dock_for(base_len, swell);
+            let origin = if vertical { target.top - self.monitor.rect.top } else { target.left - self.monitor.rect.left };
             let origin = origin as f32 / s + self.shoulder() + if self.full {
                 // The head is centred by stretch after magnification.
                 let last = parts.more.or(parts.tasks.last().copied()).unwrap_or(parts.start);
                 let (from, end) = if vertical { (parts.start.y, last.y + last.h) } else { (parts.start.x, last.x + last.w) };
-                ((span - from - end - room) / 2.0).clamp(0.0, (span - parts.len - room).max(0.0))
+                ((span - from - end) / 2.0).clamp(0.0, (span - parts.len).max(0.0))
             } else { 0.0 };
             super::layout::magnified(&parts, room, vertical, self.lens, self.lens_style, origin)
         } else { parts };
         let parts = if self.full { stretch(&parts, span, vertical) } else { parts };
         let dock = self.dock_for(parts.len, swell);
-        let rest = self.dock_for(parts.len, self.lens_style.rest_swell());
+        let rest = self.dock_for(if self.lens_style.enabled { base_len } else { parts.len }, self.lens_style.rest_swell());
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
-        let res = if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
+        let res = if self.lens_style.enabled && self.hiding.place() == Place::Out {
+            let capacity = self.dock_for((base_len + room).min(span), self.lens_style.rest_swell() + BUMP);
+            self.stable_lens_shape(dock, capacity)
+        } else if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
         if let Err(e) = res {
             log::debug(&format!("taskbar resize failed: {e}"));
         }
@@ -663,6 +668,21 @@ impl Bar {
         let (dx, dy) = self.body_start();
         self.parts = parts.moved(at.x / s + dx, at.y / s + dy);
         self.hits = hits_of(&self.parts);
+    }
+
+    /// Keep the HWND fixed while magnifying; only the compositor shape moves.
+    fn stable_lens_shape(&mut self, dock: RectI, capacity: RectI) -> Result<()> {
+        let moved = self.rect != capacity;
+        if moved { self.set_window(capacity)?; }
+        let changed = moved || self.dock != Some(dock) || self.shrinking;
+        self.dock = Some(dock);
+        self.shrinking = false;
+        if changed {
+            self.visual.set_shape(size_of_rect(dock), offset_in(dock, self.rect), self.radius_px(), self.hang, self.shoulder_px(), false)?;
+        }
+        // Only the visible dock receives input. No blank reserved strip.
+        self.clip(Some(dock));
+        Ok(())
     }
 
     /// Puts the dock on `dock` at once, in a window with room for all it
@@ -721,7 +741,9 @@ impl Bar {
             w: dock.width() as f32 / s - 2.0 * dx,
             h: dock.height() as f32 / s - 2.0 * dy,
         };
-        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, icon_background: self.icon_background, style: self.lens_style };
+        let mut lens = self.lens;
+        if self.lens_style.enabled { lens.at -= (if self.side.is_vertical() { self.rect.top - self.monitor.rect.top } else { self.rect.left - self.monitor.rect.left }) as f32 / s; }
+        let look = Look { theme, side: self.side, lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, icon_background: self.icon_background, style: self.lens_style };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
@@ -903,6 +925,7 @@ impl Look<'_> {
     fn zoom(&self, cell: RectF) -> f32 {
         let (centre, len) = if self.side.is_vertical() { (cell.y + cell.h / 2.0, cell.h) } else { (cell.x + cell.w / 2.0, cell.w) };
         if !self.style.enabled { return self.icons * self.lens.scale(centre, len); }
+        if self.style.displace { return self.icons * (len / (BUTTON_W * self.icons)).clamp(1.0, 1.0 + self.style.growth); }
         let zoom = self.icons * self.lens.scale_with(centre, BUTTON_W * self.icons, self.style);
         // Crowded docks may have no spare room; never let app images overlap.
         zoom.min(((len - 2.0) / ICON).max(self.icons))

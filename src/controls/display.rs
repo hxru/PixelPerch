@@ -20,29 +20,35 @@ use windows::core::{BOOL, BSTR, Result, w};
 
 pub struct Display {
     wmi: Option<IWbemServices>,
+    secondary: bool,
 }
 
 impl Display {
     pub fn new() -> Display {
-        Display { wmi: connect().ok() }
+        Display { wmi: connect().ok(), secondary: false }
     }
 
-    /// Current brightness 0..=1, from the built-in panel or the first monitor
-    /// that answers DDC/CI.
+    pub fn set_target(&mut self, secondary: bool) { self.secondary = secondary; }
+
+    // WMI's first active panel is not safely attributable with multiple
+    // displays. Never use it as a fallback to an unrelated screen.
+    fn wmi_allowed(&self) -> bool {
+        !self.secondary && crate::monitors::enumerate().len() == 1
+    }
+
+    /// Current brightness of the selected monitor only.
     pub fn brightness(&self) -> Option<f32> {
-        if let Some(v) = self.wmi.as_ref().and_then(|s| wmi_brightness(s).ok()) {
+        if let Some(v) = ddc_monitors(self.secondary).into_iter().find_map(|m| m.get()) { return Some(v); }
+        if let Some(v) = self.wmi.as_ref().filter(|_| self.wmi_allowed()).and_then(|s| wmi_brightness(s).ok()) {
             return Some(v as f32 / 100.0);
         }
-        ddc_monitors().into_iter().find_map(|m| m.get())
+        None
     }
 
     pub fn set_brightness(&self, v: f32) -> bool {
         let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
-        let mut done = self.wmi.as_ref().is_some_and(|s| wmi_set(s, pct).is_ok());
-        for m in ddc_monitors() {
-            done |= m.set(v);
-        }
-        done
+        if ddc_monitors(self.secondary).into_iter().any(|m| m.set(v.clamp(0.0, 1.0))) { return true; }
+        self.wmi_allowed() && self.wmi.as_ref().is_some_and(|s| wmi_set(s, pct).is_ok())
     }
 }
 
@@ -134,7 +140,7 @@ impl Drop for Ddc {
     }
 }
 
-fn ddc_monitors() -> Vec<Ddc> {
+fn ddc_monitors(secondary: bool) -> Vec<Ddc> {
     unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
         let list = unsafe { &mut *(out.0 as *mut Vec<HMONITOR>) };
         list.push(h);
@@ -144,7 +150,10 @@ fn ddc_monitors() -> Vec<Ddc> {
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut mons as *mut _ as isize));
     }
-    mons.into_iter()
+    let mut selected: Vec<_> = mons.into_iter().filter_map(|h| crate::monitors::info_for(h).map(|m| (h, m)))
+        .filter(|(_, m)| m.primary != secondary).collect();
+    selected.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+    selected.into_iter().take(1).map(|(h, _)| h)
         .filter_map(|h| unsafe {
             let mut n = 0u32;
             GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).ok()?;

@@ -105,6 +105,7 @@ const TIMER_DEAD: usize = 11;
 const TIMER_LANG: usize = 12;
 /// The network button's speed, read again each second while it shows.
 const TIMER_NET: usize = 14;
+const TIMER_TRAY_GUARD: usize = 31;
 const NET_MS: u32 = 1000;
 const LANG_MS: u32 = 300;
 const DEAD_MS: u32 = 1000;
@@ -565,6 +566,7 @@ impl Host {
         h.redraw_all();
         h.refresh_hiding();
         h.arm_clock();
+        h.arm_tray_guard();
         h.watch_power();
         Some(h)
     }
@@ -672,7 +674,7 @@ impl Host {
             // The marker on disk still says what to put back.
             if self.mode == Mode::Real {
                 let hidden = explorer::hide().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
-                self.keeper = hidden.and_then(|_| explorer::Keeper::start());
+                if let Some(m) = hidden { self.marker = Some(m); self.keeper = explorer::Keeper::start(); }
             }
             if let Some(t) = &self.tray {
                 t.ensure_first();
@@ -769,6 +771,31 @@ impl Host {
     fn redraw_all(&mut self) {
         for i in 0..self.bars.len() {
             self.redraw(i);
+        }
+    }
+
+    fn arm_tray_guard(&self) {
+        for b in &self.bars {
+            unsafe { let _ = KillTimer(Some(b.hwnd), TIMER_TRAY_GUARD); }
+        }
+        if self.mode == Mode::Real {
+            if let Some(b) = self.bars.first() {
+                unsafe { SetTimer(Some(b.hwnd), TIMER_TRAY_GUARD, 750, None); }
+            }
+        }
+    }
+
+    fn guard_windows_taskbar(&mut self) {
+        if self.mode != Mode::Real { return; }
+        let now = explorer::explorer_main_tray().map(|t| t.0 as isize);
+        if now.is_none() { self.explorer = None; self.keeper = None; return; }
+        if now != self.explorer { self.check_explorer(); }
+        if self.marker.is_none() {
+            self.marker = explorer::hide().ok();
+        }
+        if self.marker.is_some() {
+            if self.keeper.is_none() { self.keeper = explorer::Keeper::start(); }
+            explorer::rehide();
         }
     }
 
@@ -905,6 +932,7 @@ impl Host {
         self.redraw_all();
         self.refresh_hiding();
         self.arm_clock();
+        self.arm_tray_guard();
         // The first bar may be a new one.
         self.watch_power();
         self.watch_tasks();
@@ -1002,7 +1030,8 @@ impl Host {
             let pending = b.next_lens(self.cfg.speed.pace()).is_some();
             match at {
                 Some(px) => {
-                    b.lens_target = px as f32 / b.monitor.scale;
+                    let origin = if b.side.is_vertical() { b.rect.top - b.monitor.rect.top } else { b.rect.left - b.monitor.rect.left };
+                    b.lens_target = (px + origin) as f32 / b.monitor.scale;
                     if b.lens.at_rest() { b.lens.at = b.lens_target; }
                     b.lens.on = true;
                 }
@@ -1163,6 +1192,7 @@ impl Host {
             WM_TIMER if wp.0 == peekbar::TIMER_PEEK => self.on_peek_timer(i),
             WM_TIMER if wp.0 == peekbar::TIMER_AIM => self.on_aim_timer(i),
             WM_TIMER if wp.0 == TIMER_LENS => self.on_lens_timer(i),
+            WM_TIMER if wp.0 == TIMER_TRAY_GUARD => self.guard_windows_taskbar(),
             WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
             WM_APP_PINS => self.on_windows_pins(),
             WM_APP_NET => self.on_net_changed(),
@@ -1199,7 +1229,9 @@ impl Host {
             }
             WM_MOUSEMOVE => {
                 let (x, y) = point(lp);
-                self.move_lens(i, Some(if self.side.is_vertical() { y } else { x }));
+                let hit = self.bars[i].hit(x, y);
+                let animate = !self.bars[i].lens_style.enabled || matches!(hit, Some(BarHit::Start | BarHit::Search | BarHit::Task(_)));
+                self.move_lens(i, animate.then_some(if self.side.is_vertical() { y } else { x }));
                 if wp.0 & MK_LBUTTON.0 as usize == 0 {
                     self.press = None;
                 } else if self.on_drag(i, x, y) {

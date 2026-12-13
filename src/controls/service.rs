@@ -33,6 +33,7 @@ pub enum ControlAction {
     OutputDevice(String),
     MicMute(bool),
     Brightness(f32),
+    BrightnessTarget(bool),
     Wifi(bool),
     Bluetooth(bool),
     Airplane(bool),
@@ -151,13 +152,13 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(tx: EventSender) -> Service {
+    pub fn start(tx: EventSender, secondary: bool) -> Service {
         let (cmd, rx) = channel();
         let spawned = std::thread::Builder::new().name("controls".into()).spawn(move || {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            run(&tx, &rx);
+            run(&tx, &rx, secondary);
         });
         if let Err(e) = spawned {
             log::debug(&format!("controls thread failed to start: {e}"));
@@ -326,7 +327,7 @@ impl List {
 }
 
 /// Runs until the panel drops its `Service` (the channel disconnects).
-fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
+fn run(tx: &EventSender, rx: &Receiver<ControlAction>, secondary: bool) {
     let mut d = Devices {
         audio: Audio::new().ok(),
         display: Display::new(),
@@ -348,6 +349,7 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
         list_error: None,
         known: Vec::new(),
     };
+    d.display.set_target(secondary);
     d.brightness = d.display.brightness();
     let mut answered = 0;
     let mut last = read(&mut d, answered, None);
@@ -358,7 +360,7 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
             Ok(a) => a,
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                d.brightness = d.display.brightness().or(d.brightness);
+                d.brightness = d.display.brightness();
                 d.refresh_list(false);
                 let now = read(&mut d, answered, None);
                 if now != last {
@@ -395,6 +397,11 @@ fn apply(d: &mut Devices, a: &ControlAction) -> Result<(), String> {
             Support::Available(()) => Ok(()),
             Support::Unsupported(m) => Err(m),
         },
+        ControlAction::BrightnessTarget(secondary) => {
+            d.display.set_target(*secondary);
+            d.brightness = d.display.brightness();
+            Ok(())
+        }
         ControlAction::Brightness(v) => {
             if d.display.set_brightness(*v) {
                 d.brightness = Some(*v);

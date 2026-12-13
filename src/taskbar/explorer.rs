@@ -172,7 +172,7 @@ pub fn hide() -> Result<Marker, String> {
 pub fn rehide() {
     for h in explorer_trays() {
         unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
+            if IsWindowVisible(h).as_bool() { let _ = ShowWindow(h, SW_HIDE); }
         }
     }
 }
