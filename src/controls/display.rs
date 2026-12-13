@@ -3,9 +3,9 @@
 
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR,
-    PHYSICAL_MONITOR, SetMonitorBrightness,
+    GetVCPFeatureAndVCPFeatureReply, PHYSICAL_MONITOR, SetMonitorBrightness, SetVCPFeature,
 };
-use windows::Win32::Foundation::{LPARAM, RECT};
+use windows::Win32::Foundation::{HANDLE, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
@@ -108,30 +108,87 @@ fn wmi_set(svc: &IWbemServices, pct: u8) -> Result<()> {
     }
 }
 
+/// MCCS luminance (hardware brightness), not a software gamma adjustment.
+const VCP_BRIGHTNESS: u8 = 0x10;
+
+#[derive(Clone, Copy)]
+struct BrightnessRange {
+    min: u32,
+    current: u32,
+    max: u32,
+}
+
+impl BrightnessRange {
+    fn new(min: u32, current: u32, max: u32) -> Option<Self> {
+        (max > min).then_some(Self { min, current, max })
+    }
+
+    fn fraction(self) -> f32 {
+        (self.current.clamp(self.min, self.max) - self.min) as f32 / (self.max - self.min) as f32
+    }
+
+    fn value(self, fraction: f32) -> u32 {
+        self.min + ((self.max - self.min) as f64 * f64::from(fraction.clamp(0.0, 1.0))).round() as u32
+    }
+}
+
+fn standard_range(handle: HANDLE) -> Option<BrightnessRange> {
+    let (mut min, mut cur, mut max) = (0, 0, 0);
+    let ok = unsafe { GetMonitorBrightness(handle, &mut min, &mut cur, &mut max) } != 0;
+    if ok { BrightnessRange::new(min, cur, max) } else { None }
+}
+
+/// Some monitors omit luminance from their advertised capabilities, but still
+/// answer its VCP command. Probe the code directly on the selected handle.
+fn vcp_range(handle: HANDLE) -> Option<BrightnessRange> {
+    let (mut cur, mut max) = (0, 0);
+    let ok = unsafe { GetVCPFeatureAndVCPFeatureReply(handle, VCP_BRIGHTNESS, None, &mut cur, Some(&mut max)) } != 0;
+    if ok { BrightnessRange::new(0, cur, max) } else { None }
+}
+
 /// External monitors that speak DDC/CI.
 struct Ddc(Vec<PHYSICAL_MONITOR>);
 
 impl Ddc {
     fn get(&self) -> Option<f32> {
         self.0.iter().find_map(|m| {
-            let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
-            let ok = unsafe { GetMonitorBrightness(m.hPhysicalMonitor, &mut min, &mut cur, &mut max) } != 0;
-            (ok && max > min).then(|| (cur.clamp(min, max) - min) as f32 / (max - min) as f32)
+            standard_range(m.hPhysicalMonitor).or_else(|| vcp_range(m.hPhysicalMonitor)).map(BrightnessRange::fraction)
         })
     }
 
     fn set(&self, v: f32) -> bool {
         let mut any = false;
         for m in &self.0 {
-            let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
-            unsafe {
-                if GetMonitorBrightness(m.hPhysicalMonitor, &mut min, &mut cur, &mut max) != 0 && max > min {
-                    let target = min + ((max - min) as f32 * v).round() as u32;
-                    any |= SetMonitorBrightness(m.hPhysicalMonitor, target) != 0;
+            let h = m.hPhysicalMonitor;
+            if let Some(range) = standard_range(h) {
+                if unsafe { SetMonitorBrightness(h, range.value(v)) } != 0 {
+                    any = true;
+                    continue;
                 }
+            }
+            if let Some(range) = vcp_range(h) {
+                any |= unsafe { SetVCPFeature(h, VCP_BRIGHTNESS, range.value(v)) } != 0;
             }
         }
         any
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brightness_scales_to_the_reported_hardware_range() {
+        let range = BrightnessRange::new(0, 40, 200).unwrap();
+        assert_eq!(range.fraction(), 0.2);
+        assert_eq!(range.value(0.8), 160);
+        assert_eq!(range.value(1.5), 200);
+        let range = BrightnessRange::new(10, 50, 90).unwrap();
+        assert_eq!(range.fraction(), 0.5);
+        assert_eq!(range.value(0.0), 10);
+        assert_eq!(range.value(0.5), 50);
+        assert!(BrightnessRange::new(0, 0, 0).is_none());
     }
 }
 
