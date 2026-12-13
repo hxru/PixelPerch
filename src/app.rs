@@ -1660,11 +1660,11 @@ impl App {
 
     fn on_update(&mut self, s: Status) {
         let version = match &s {
-            Status::Ready(o) => o.version.clone(),
+            Status::Upstream { version, .. } => version.clone(),
             _ => String::new(),
         };
         if update::note(s) {
-            self.note(GLYPH_UPDATE, tr("Update ready"), &trf("{}: open the island and click Update", &[&version]));
+            self.note(GLYPH_UPDATE, "Upstream update available", &format!("v{version}: custom integration required. See Settings."));
         }
         crate::settings::window::refresh();
         self.redraw();

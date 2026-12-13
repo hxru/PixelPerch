@@ -79,6 +79,13 @@ fn believed(json: serde_json::Value) -> Option<Raw> {
     (r.size <= MAX_SIZE && signed_by(KEY, signed_text(&r).as_bytes(), &r.signature)).then_some(r)
 }
 
+/// The verified version only; the custom updater never requests the setup.
+pub fn verified_version(json: serde_json::Value) -> Option<String> {
+    let r = believed(json)?;
+    version_of(&r.version)?;
+    Some(r.version)
+}
+
 /// What became of a look at the newest release.
 #[derive(Debug, PartialEq)]
 pub enum Found {

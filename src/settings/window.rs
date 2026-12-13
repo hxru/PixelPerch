@@ -101,6 +101,7 @@ enum Hit {
     OpenConfig,
     Project,
     CustomProject,
+    UpstreamReleases,
     ResetCustom,
     Support,
     CheckUpdate,
@@ -538,7 +539,8 @@ impl Win {
             Hit::OpenData => shell_open(&config::data_dir().to_string_lossy()),
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
-            Hit::CustomProject => shell_open("https://github.com/hxru66/PixelPerch"),
+            Hit::CustomProject => shell_open(crate::update::CUSTOM_PROJECT),
+            Hit::UpstreamReleases => shell_open(crate::update::UPSTREAM_RELEASES),
             Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200"), ("jump_lists", "false"), ("live_lyrics", "false"), ("lyrics_max_width", "350"), ("lyrics_animation", "\"fade\"")]),
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
@@ -857,7 +859,7 @@ impl View {
                 let credit = TextStyle { size: 15.0, weight: 600, color: Rgba(0xC4, 0xB5, 0xFD, 0xFF), align: Align::Center, ..TextStyle::default() };
                 let small = TextStyle { size: 12.0, color: faint(0xB0), align: Align::Center, ..TextStyle::default() };
                 p.text(row.label, RectF { y: r.y + 12.0, h: 22.0, ..r }, &credit);
-                p.text("Custom Edition · development build", RectF { y: r.y + 36.0, h: 18.0, ..r }, &small);
+                p.text(&format!("Custom Edition · v{}", crate::update::CUSTOM_VERSION), RectF { y: r.y + 36.0, h: 18.0, ..r }, &small);
                 p.text("Based on PixelPerch by Rover1218", RectF { y: r.y + 55.0, h: 18.0, ..r }, &small);
                 draw_buttons(p, &self.ptr, r.x + INSET, r.y + 82.0, [("Custom project", Hit::CustomProject), ("Reset custom settings", Hit::ResetCustom)], hits);
             }
@@ -1054,7 +1056,7 @@ fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
         Control::Player => apps::player_height(cfg, w),
         Control::Muted | Control::Skipped => 100.0,
         Control::DataFolder => 150.0,
-        Control::Updates => 112.0,
+        Control::Updates => 144.0,
         Control::CustomCredits => 126.0,
         Control::Calendars => calendars::height(feeds::feeds().len()),
         Control::Language => language_height(w),
@@ -1102,27 +1104,28 @@ fn draw_buttons<const N: usize>(p: &mut Painter, ptr: &Pointer, mut x: f32, y: f
 
 /// Where things stand (if there is anything to say), and what the button is for.
 fn update_words(s: &Status) -> (Option<String>, &'static str, Hit) {
-    let check = |words: &str| ((!words.is_empty()).then(|| words.to_string()), tr("Check for updates"), Hit::CheckUpdate);
-    match s {
-        Status::Unknown if crate::store::STORE => check(tr("Updates come from the Microsoft Store")),
-        Status::Unknown => check(""),
-        Status::Looking => check(tr("Looking…")),
-        Status::Latest => check(tr("This is the newest")),
-        Status::Trouble => check(tr("GitHub couldn't be asked")),
-        Status::Ready(o) => (Some(trf("{} is ready", &[&o.version])), tr("Install and restart"), Hit::InstallUpdate),
-    }
+    let words = match s {
+        Status::Unknown => "Upstream not checked yet".into(),
+        Status::Looking => "Checking upstream…".into(),
+        Status::Latest => "No newer upstream version".into(),
+        Status::Trouble => "Could not verify upstream release".into(),
+        Status::Ready(_) => "Official installer blocked".into(),
+        Status::Upstream { version, newer: true } => format!("Upstream v{version} available · custom integration required"),
+        Status::Upstream { version, newer: false } => format!("Latest upstream: v{version} · no newer version"),
+    };
+    (Some(words), "Check upstream", Hit::CheckUpdate)
 }
 
 fn draw_updates(p: &mut Painter, ptr: &Pointer, r: RectF, status: &Status, hits: &mut Vec<(RectF, Hit)>) {
     let (words, label, hit) = update_words(status);
     let st = TextStyle { size: 12.0, color: faint(0xD8), ..TextStyle::default() };
-    let version = trf("Version {}", &[&env!("CARGO_PKG_VERSION")]);
-    let line = match words {
-        Some(w) => format!("{version} · {w}"),
-        None => version,
-    };
-    p.text(&line, RectF { x: r.x + INSET, y: r.y + 40.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
-    draw_buttons(p, ptr, r.x + INSET, r.y + 68.0, [(label, hit), (tr("Project page"), Hit::Project), (tr("Support PixelPerch"), Hit::Support)], hits);
+    let version = format!("Custom v{} · Based on v{}", crate::update::CUSTOM_VERSION, crate::update::UPSTREAM_VERSION);
+    p.text(&version, RectF { x: r.x + INSET, y: r.y + 34.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
+    p.text("Protection active · automatic installation disabled", RectF { x: r.x + INSET, y: r.y + 53.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
+    if let Some(words) = words {
+        p.text(&words, RectF { x: r.x + INSET, y: r.y + 72.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
+    }
+    draw_buttons(p, ptr, r.x + INSET, r.y + 100.0, [(label, hit), ("Upstream releases", Hit::UpstreamReleases), ("Custom project", Hit::CustomProject)], hits);
 }
 
 /// What a theme card says: the built-in ones in the current language,
