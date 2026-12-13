@@ -187,7 +187,9 @@ struct Ddc(Vec<PHYSICAL_MONITOR>, String);
 
 impl Ddc {
     fn key(&self, i: usize, m: &PHYSICAL_MONITOR) -> MonitorKey {
-        (self.1.clone(), i, m.szPhysicalMonitorDescription.to_vec())
+        // PHYSICAL_MONITOR is packed; copy the field before borrowing it.
+        let description = m.szPhysicalMonitorDescription;
+        (self.1.clone(), i, description.to_vec())
     }
 
     fn get(&self, cache: &mut HashMap<MonitorKey, CachedBrightness>) -> Option<f32> {
