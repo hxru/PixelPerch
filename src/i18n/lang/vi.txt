@@ -56,7 +56,6 @@ Caps Lock	Caps Lock
 Cast	Truyền
 Change	Đổi
 Changing…	Đang đổi…
-Check for updates	Kiểm tra cập nhật
 Checking the link…	Đang kiểm tra liên kết…
 Choose files	Chọn tệp
 City	Thành phố
@@ -162,7 +161,6 @@ General	Chung
 Get LibreOffice	Tải LibreOffice
 Getting today's pictures…	Đang lấy ảnh hôm nay…
 Ghibli	Ghibli
-GitHub couldn't be asked	Không thể hỏi GitHub
 Glass	Kính
 Google Calendar, Outlook or Todoist, by their secret link	Google Calendar, Outlook hoặc Todoist, qua liên kết bí mật của chúng
 Graphite	Than chì
@@ -190,7 +188,6 @@ Images	Ảnh
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes	Trong Explorer và trên màn hình nền; phím mũi tên để chuyển tiếp, Space hoặc Esc để đóng
 In {} days	Sau {} ngày
 Install	Cài đặt
-Install and restart	Cài đặt và khởi động lại
 Install update	Cài đặt bản cập nhật
 Installed apps	Ứng dụng đã cài đặt
 Installing. Windows asks for your permission for notifications…	Đang cài đặt. Windows sẽ xin phép bạn cho thông báo…
@@ -375,7 +372,6 @@ Preview files with Space	Xem trước tệp bằng Space
 Printers and scanners	Máy in & máy quét
 Privacy and security	Quyền riêng tư & bảo mật
 Project	Chiếu
-Project page	Trang Chiếu
 Push the pointer against the edge to bring the dock back	Đẩy con trỏ vào cạnh màn hình để hiện lại dock
 Quick	Nhanh
 Quick Controls	Điều khiển nhanh
@@ -481,7 +477,6 @@ The notch already shows the time when nothing is playing	Notch đã hiện giờ
 The picture service didn't answer	Dịch vụ ảnh không phản hồi
 The shelf is full	Ngăn tệp đã đầy
 The update couldn't be put in place. Nothing has changed.	Không thể áp dụng bản cập nhật. Không có gì thay đổi.
-The update is being fetched again	Bản cập nhật đang được tải lại
 The weather service didn't answer	Dịch vụ thời tiết không phản hồi
 The window couldn't be opened.	Không thể mở cửa sổ.
 Theme	Chủ đề
@@ -490,7 +485,6 @@ Themes	Chủ đề
 Then go to another folder or app and drag them out again	Sau đó chuyển sang thư mục hoặc ứng dụng khác và kéo chúng ra lại
 There is no room for the pictures	Không đủ chỗ cho các ảnh
 There is no room to work in	Không đủ chỗ để làm việc
-There is no update	Không có bản cập nhật
 There is no wallpaper of your own to go back to	Không có hình nền riêng của bạn để quay lại
 These never pop up	Những mục này không bao giờ hiện lên
 Thin line	Đường mỏng
@@ -501,7 +495,6 @@ This file can't be read: {}	Không đọc được tệp này: {}
 This file couldn't be converted	Không thể chuyển đổi tệp này
 This file isn't whole ({} names)	Tệp này không đầy đủ ({} tên)
 This is PixelPerch {}	Đây là PixelPerch {}
-This is the newest	Đây là bản mới nhất
 This needs Microsoft Office or LibreOffice	Cần có Microsoft Office hoặc LibreOffice
 Thunderstorm	Dông
 Time's up	Hết giờ
@@ -534,10 +527,8 @@ Until {}	Đến {}
 Untitled window	Cửa sổ không có tiêu đề
 Up to 8 calendars can be followed.	Có thể theo dõi tối đa 8 lịch.
 Update	Cập nhật
-Update ready	Bản cập nhật đã sẵn sàng
 Updated	Đã cập nhật
 Updates	Cập nhật
-Updates come from the Microsoft Store	Bản cập nhật đến từ Microsoft Store
 Use PixelPerch's taskbar	Dùng thanh tác vụ của PixelPerch
 VPN	VPN
 Version {}	Phiên bản {}
@@ -619,7 +610,6 @@ under 1 min	dưới 1 phút
 {} h	{} giờ
 {} h {} min	{} giờ {} phút
 {} is out of range	{} nằm ngoài phạm vi
-{} is ready	{} đã sẵn sàng
 {} is taken by another app. Pick other keys in Settings, Tabs.	{} đang được ứng dụng khác sử dụng. Hãy chọn phím khác trong Cài đặt, Tab.
 {} min	{} phút
 {} more, scroll here	{} mục nữa, cuộn ở đây
@@ -631,7 +621,6 @@ under 1 min	dưới 1 phút
 {} videos	{} video
 {} — {} windows	{} — {} cửa sổ
 {}, feels like {}	{}, cảm giác như {}
-{}: open the island and click Update	{}: mở island và nhấp Cập nhật
 {}d	{}ng
 {}h	{}g
 {}m	{}p

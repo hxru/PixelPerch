@@ -57,7 +57,6 @@ Caps Lock	Caps Lock
 Cast	캐스트
 Change	변경
 Changing…	변경 중…
-Check for updates	업데이트 확인
 Checking the link…	링크 확인 중…
 Choose files	파일 선택
 City	도시
@@ -161,7 +160,6 @@ General	일반
 Get LibreOffice	LibreOffice 받기
 Getting today's pictures…	오늘의 사진 가져오는 중…
 Ghibli	Ghibli
-GitHub couldn't be asked	GitHub에 확인할 수 없습니다
 Glass	유리
 Google Calendar, Outlook or Todoist, by their secret link	Google Calendar, Outlook, Todoist의 비공개 링크로
 Graphite	그래파이트
@@ -189,7 +187,6 @@ Images	이미지
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes	파일 탐색기와 바탕 화면에서 사용, 화살표 키로 이동, Space 또는 Esc로 닫기
 In {} days	{}일 후
 Install	설치
-Install and restart	설치 후 다시 시작
 Install update	업데이트 설치
 Installed apps	설치된 앱
 Installing. Windows asks for your permission for notifications…	설치 중입니다. Windows에서 알림 권한을 요청합니다…
@@ -373,7 +370,6 @@ Preview files with Space	Space로 파일 미리 보기
 Printers and scanners	프린터 및 스캐너
 Privacy and security	개인 정보 및 보안
 Project	프로젝트
-Project page	프로젝트 페이지
 Push the pointer against the edge to bring the dock back	포인터를 가장자리로 밀면 독이 다시 나타납니다
 Quick	빠름
 Quick Controls	빠른 컨트롤
@@ -478,7 +474,6 @@ The notch already shows the time when nothing is playing	재생 중인 항목이
 The picture service didn't answer	사진 서비스가 응답하지 않습니다
 The shelf is full	선반이 가득 찼습니다
 The update couldn't be put in place. Nothing has changed.	업데이트를 적용할 수 없습니다. 변경된 내용은 없습니다.
-The update is being fetched again	업데이트를 다시 받는 중입니다
 The weather service didn't answer	날씨 서비스가 응답하지 않습니다
 The window couldn't be opened.	창을 열 수 없습니다.
 Theme	테마
@@ -487,7 +482,6 @@ Themes	테마
 Then go to another folder or app and drag them out again	그런 다음 다른 폴더나 앱으로 가서 다시 끌어 놓으세요
 There is no room for the pictures	사진을 저장할 공간이 없습니다
 There is no room to work in	작업할 공간이 없습니다
-There is no update	업데이트가 없습니다
 There is no wallpaper of your own to go back to	되돌릴 기존 배경 화면이 없습니다
 These never pop up	팝업으로 표시되지 않는 앱
 Thin line	얇은 선
@@ -497,7 +491,6 @@ This file can't be read: {}	이 파일을 읽을 수 없습니다: {}
 This file couldn't be converted	이 파일을 변환할 수 없습니다
 This file isn't whole ({} names)	이 파일이 완전하지 않습니다(이름 {}개)
 This is PixelPerch {}	PixelPerch {}입니다
-This is the newest	최신 버전입니다
 This needs Microsoft Office or LibreOffice	Microsoft Office 또는 LibreOffice가 필요합니다
 Thunderstorm	뇌우
 Time's up	시간 종료
@@ -530,10 +523,8 @@ Until {}	{}까지
 Untitled window	제목 없는 창
 Up to 8 calendars can be followed.	캘린더는 최대 8개까지 추가할 수 있습니다.
 Update	업데이트
-Update ready	업데이트 준비됨
 Updated	업데이트됨
 Updates	업데이트
-Updates come from the Microsoft Store	업데이트는 Microsoft Store에서 제공됩니다
 Use PixelPerch's taskbar	PixelPerch 작업 표시줄 사용
 VPN	VPN
 Version {}	버전 {}
@@ -611,7 +602,6 @@ under 1 min	1분 미만
 {} h	{}시간
 {} h {} min	{}시간 {}분
 {} is out of range	{}이(가) 범위를 벗어났습니다
-{} is ready	{} 준비됨
 {} is taken by another app. Pick other keys in Settings, Tabs.	{}은(는) 다른 앱에서 사용 중입니다. 설정의 탭에서 다른 키를 선택하세요.
 {} min	{}분
 {} more, scroll here	{}개 더 있음, 여기서 스크롤
@@ -623,7 +613,6 @@ under 1 min	1분 미만
 {} videos	동영상 {}개
 {} — {} windows	{} — 창 {}개
 {}, feels like {}	{}, 체감 {}
-{}: open the island and click Update	{}: 아일랜드를 열고 업데이트를 클릭하세요
 {}d	{}일
 {}h	{}시간
 {}m	{}분

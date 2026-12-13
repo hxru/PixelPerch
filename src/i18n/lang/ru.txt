@@ -57,7 +57,6 @@ Caps Lock	Caps Lock
 Cast	Трансляция
 Change	Изменить
 Changing…	Изменение…
-Check for updates	Проверить обновления
 Checking the link…	Проверка ссылки…
 Choose files	Выбрать файлы
 City	Город
@@ -161,7 +160,6 @@ General	Общие
 Get LibreOffice	Скачать LibreOffice
 Getting today's pictures…	Загрузка изображений дня…
 Ghibli	Ghibli
-GitHub couldn't be asked	Не удалось связаться с GitHub
 Glass	Стекло
 Google Calendar, Outlook or Todoist, by their secret link	Google Календарь, Outlook или Todoist по секретной ссылке
 Graphite	Графит
@@ -189,7 +187,6 @@ Images	Изображения
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes	В проводнике и на рабочем столе; стрелки — дальше, Пробел или Esc — закрыть
 In {} days	Через {} дн.
 Install	Установить
-Install and restart	Установить и перезапустить
 Install update	Установить обновление
 Installed apps	Установленные приложения
 Installing. Windows asks for your permission for notifications…	Установка. Windows запросит разрешение на уведомления…
@@ -373,7 +370,6 @@ Preview files with Space	Просмотр файлов клавишей Проб
 Printers and scanners	Принтеры и сканеры
 Privacy and security	Конфиденциальность и защита
 Project	Проецирование
-Project page	Страница проекта
 Push the pointer against the edge to bring the dock back	Подведите указатель к краю, чтобы вернуть док
 Quick	Быстрая
 Quick Controls	Быстрое управление
@@ -478,7 +474,6 @@ The notch already shows the time when nothing is playing	Вырез и так п
 The picture service didn't answer	Сервис изображений не ответил
 The shelf is full	Полка заполнена
 The update couldn't be put in place. Nothing has changed.	Не удалось установить обновление. Ничего не изменилось.
-The update is being fetched again	Обновление загружается повторно
 The weather service didn't answer	Сервис погоды не ответил
 The window couldn't be opened.	Не удалось открыть окно.
 Theme	Тема
@@ -487,7 +482,6 @@ Themes	Темы
 Then go to another folder or app and drag them out again	Затем перейдите в другую папку или приложение и перетащите их туда
 There is no room for the pictures	Недостаточно места для изображений
 There is no room to work in	Недостаточно места для работы
-There is no update	Обновлений нет
 There is no wallpaper of your own to go back to	Нет ваших собственных обоев, чтобы вернуться к ним
 These never pop up	Эти никогда не всплывают
 Thin line	Тонкая линия
@@ -497,7 +491,6 @@ This file can't be read: {}	Не удается прочитать этот фа
 This file couldn't be converted	Не удалось преобразовать этот файл
 This file isn't whole ({} names)	Файл поврежден (имен: {})
 This is PixelPerch {}	Это PixelPerch {}
-This is the newest	Это последняя версия
 This needs Microsoft Office or LibreOffice	Для этого нужен Microsoft Office или LibreOffice
 Thunderstorm	Гроза
 Time's up	Время вышло
@@ -530,10 +523,8 @@ Until {}	До {}
 Untitled window	Окно без названия
 Up to 8 calendars can be followed.	Можно подписаться не более чем на 8 календарей.
 Update	Обновить
-Update ready	Обновление готово
 Updated	Обновлено
 Updates	Обновления
-Updates come from the Microsoft Store	Обновления приходят из Microsoft Store
 Use PixelPerch's taskbar	Использовать панель задач PixelPerch
 VPN	VPN
 Version {}	Версия {}
@@ -611,7 +602,6 @@ under 1 min	менее 1 мин
 {} h	{} ч
 {} h {} min	{} ч {} мин
 {} is out of range	{} вне зоны доступа
-{} is ready	Версия {} готова
 {} is taken by another app. Pick other keys in Settings, Tabs.	Сочетание {} занято другим приложением. Выберите другие клавиши в Параметрах, раздел «Вкладки».
 {} min	{} мин
 {} more, scroll here	Еще {}, прокрутите
@@ -623,7 +613,6 @@ under 1 min	менее 1 мин
 {} videos	Видео: {}
 {} — {} windows	{} — окон: {}
 {}, feels like {}	{}, ощущается как {}
-{}: open the island and click Update	{}: откройте остров и нажмите «Обновить»
 {}d	{} дн.
 {}h	{} ч
 {}m	{} мин

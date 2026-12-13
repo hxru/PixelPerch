@@ -58,7 +58,6 @@ Caps Lock	Caps Lock
 Cast	Yayınla
 Change	Değiştir
 Changing…	Değiştiriliyor…
-Check for updates	Güncellemeleri denetle
 Checking the link…	Bağlantı denetleniyor…
 Choose files	Dosya seçin
 City	Şehir
@@ -169,7 +168,6 @@ General	Genel
 Get LibreOffice	LibreOffice'i edinin
 Getting today's pictures…	Bugünün resimleri alınıyor…
 Ghibli	Ghibli
-GitHub couldn't be asked	GitHub'a ulaşılamadı
 Glass	Cam
 Google Calendar, Outlook or Todoist, by their secret link	Gizli bağlantılarıyla Google Takvim, Outlook veya Todoist
 Graphite	Grafit
@@ -197,7 +195,6 @@ Images	Resimler
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes	Dosya Gezgini'nde ve masaüstünde; ok tuşlarıyla ilerlenir, Space veya Esc kapatır
 In {} days	{} gün sonra
 Install	Yükle
-Install and restart	Yükle ve yeniden başlat
 Install update	Güncellemeyi yükle
 Installed apps	Yüklü uygulamalar
 Installing. Windows asks for your permission for notifications…	Yükleniyor. Windows bildirimler için izninizi istiyor…
@@ -391,7 +388,6 @@ Preview files with Space	Space ile dosya önizleme
 Printers and scanners	Yazıcılar ve tarayıcılar
 Privacy and security	Gizlilik ve güvenlik
 Project	Yansıt
-Project page	Proje sayfası
 Push the pointer against the edge to bring the dock back	Dock'u geri getirmek için işaretçiyi kenara doğru itin
 Quick	Hızlı
 Quick Controls	Hızlı Denetimler
@@ -502,7 +498,6 @@ The notch already shows the time when nothing is playing	Hiçbir şey çalmıyor
 The picture service didn't answer	Resim hizmeti yanıt vermedi
 The shelf is full	Raf dolu
 The update couldn't be put in place. Nothing has changed.	Güncelleme yerleştirilemedi. Hiçbir şey değişmedi.
-The update is being fetched again	Güncelleme yeniden indiriliyor
 The weather service didn't answer	Hava durumu hizmeti yanıt vermedi
 The window couldn't be opened.	Pencere açılamadı.
 Theme	Tema
@@ -511,7 +506,6 @@ Themes	Temalar
 Then go to another folder or app and drag them out again	Sonra başka bir klasöre veya uygulamaya gidip yeniden dışarı sürükleyin
 There is no room for the pictures	Resimler için yer yok
 There is no room to work in	Çalışmak için yer yok
-There is no update	Güncelleme yok
 There is no wallpaper of your own to go back to	Geri dönülecek kendi duvar kağıdınız yok
 These never pop up	Bunlar hiçbir zaman açılmaz
 Thin line	İnce çizgi
@@ -522,7 +516,6 @@ This file can't be read: {}	Bu dosya okunamıyor: {}
 This file couldn't be converted	Bu dosya dönüştürülemedi
 This file isn't whole ({} names)	Bu dosya eksik ({} ad)
 This is PixelPerch {}	Bu, PixelPerch {}
-This is the newest	Bu en yeni sürüm
 This needs Microsoft Office or LibreOffice	Bunun için Microsoft Office veya LibreOffice gerekir
 Thunderstorm	Gök gürültülü fırtına
 Time's up	Süre doldu
@@ -555,10 +548,8 @@ Until {}	{} saatine kadar
 Untitled window	Adsız pencere
 Up to 8 calendars can be followed.	En fazla 8 takvim izlenebilir.
 Update	Güncelle
-Update ready	Güncelleme hazır
 Updated	Güncellendi
 Updates	Güncellemeler
-Updates come from the Microsoft Store	Güncellemeler Microsoft Store'dan gelir
 Use PixelPerch's taskbar	PixelPerch görev çubuğunu kullan
 VPN	VPN
 Version {}	Sürüm {}
@@ -645,7 +636,6 @@ under 1 min	1 dk'dan az
 {} h	{} sa
 {} h {} min	{} sa {} dk
 {} is out of range	{} kapsama alanı dışında
-{} is ready	{} hazır
 {} is taken by another app. Pick other keys in Settings, Tabs.	{} başka bir uygulama tarafından kullanılıyor. Ayarlar, Sekmeler'den başka tuşlar seçin.
 {} min	{} dk
 {} more, scroll here	{} tane daha, buradan kaydırın
@@ -657,7 +647,6 @@ under 1 min	1 dk'dan az
 {} videos	{} video
 {} — {} windows	{} — {} pencere
 {}, feels like {}	{}, hissedilen {}
-{}: open the island and click Update	{}: adayı açıp Güncelle'ye tıklayın
 {}d	{} g
 {}h	{} sa
 {}m	{} dk

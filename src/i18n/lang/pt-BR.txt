@@ -57,7 +57,6 @@ Caps Lock	Caps Lock
 Cast	Transmitir
 Change	Alterar
 Changing…	Alterando…
-Check for updates	Verificar atualizações
 Checking the link…	Verificando o link…
 Choose files	Escolher arquivos
 City	Cidade
@@ -161,7 +160,6 @@ General	Geral
 Get LibreOffice	Obter o LibreOffice
 Getting today's pictures…	Buscando as imagens de hoje…
 Ghibli	Ghibli
-GitHub couldn't be asked	Não foi possível consultar o GitHub
 Glass	Vidro
 Google Calendar, Outlook or Todoist, by their secret link	Google Calendar, Outlook ou Todoist, pelo link secreto
 Graphite	Grafite
@@ -189,7 +187,6 @@ Images	Imagens
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes	No Explorador e na área de trabalho; as setas avançam, Espaço ou Esc fecha
 In {} days	Em {} dias
 Install	Instalar
-Install and restart	Instalar e reiniciar
 Install update	Instalar atualização
 Installed apps	Aplicativos instalados
 Installing. Windows asks for your permission for notifications…	Instalando. O Windows pede sua permissão para notificações…
@@ -373,7 +370,6 @@ Preview files with Space	Visualizar arquivos com Espaço
 Printers and scanners	Impressoras e scanners
 Privacy and security	Privacidade e segurança
 Project	Projetar
-Project page	Página do projeto
 Push the pointer against the edge to bring the dock back	Empurre o ponteiro contra a borda para trazer o dock de volta
 Quick	Rápida
 Quick Controls	Controles rápidos
@@ -478,7 +474,6 @@ The notch already shows the time when nothing is playing	O notch já mostra a ho
 The picture service didn't answer	O serviço de imagens não respondeu
 The shelf is full	A prateleira está cheia
 The update couldn't be put in place. Nothing has changed.	Não foi possível aplicar a atualização. Nada foi alterado.
-The update is being fetched again	A atualização está sendo baixada de novo
 The weather service didn't answer	O serviço de clima não respondeu
 The window couldn't be opened.	Não foi possível abrir a janela.
 Theme	Tema
@@ -487,7 +482,6 @@ Themes	Temas
 Then go to another folder or app and drag them out again	Depois vá a outra pasta ou aplicativo e arraste-os para fora
 There is no room for the pictures	Não há espaço para as imagens
 There is no room to work in	Não há espaço para trabalhar
-There is no update	Não há atualização
 There is no wallpaper of your own to go back to	Não há um papel de parede seu para voltar
 These never pop up	Estes nunca aparecem
 Thin line	Linha fina
@@ -497,7 +491,6 @@ This file can't be read: {}	Não é possível ler este arquivo: {}
 This file couldn't be converted	Não foi possível converter este arquivo
 This file isn't whole ({} names)	Este arquivo está incompleto ({} nomes)
 This is PixelPerch {}	Este é o PixelPerch {}
-This is the newest	Esta é a versão mais recente
 This needs Microsoft Office or LibreOffice	Isso requer o Microsoft Office ou o LibreOffice
 Thunderstorm	Tempestade
 Time's up	Tempo esgotado
@@ -530,10 +523,8 @@ Until {}	Até {}
 Untitled window	Janela sem título
 Up to 8 calendars can be followed.	É possível seguir até 8 calendários.
 Update	Atualizar
-Update ready	Atualização pronta
 Updated	Atualizado
 Updates	Atualizações
-Updates come from the Microsoft Store	As atualizações vêm da Microsoft Store
 Use PixelPerch's taskbar	Usar a barra de tarefas do PixelPerch
 VPN	VPN
 Version {}	Versão {}
@@ -611,7 +602,6 @@ under 1 min	menos de 1 min
 {} h	{} h
 {} h {} min	{} h {} min
 {} is out of range	{} está fora de alcance
-{} is ready	{} está pronto
 {} is taken by another app. Pick other keys in Settings, Tabs.	{} está em uso por outro aplicativo. Escolha outras teclas em Configurações, Guias.
 {} min	{} min
 {} more, scroll here	Mais {}, role aqui
@@ -623,7 +613,6 @@ under 1 min	menos de 1 min
 {} videos	{} vídeos
 {} — {} windows	{} — {} janelas
 {}, feels like {}	{}, sensação de {}
-{}: open the island and click Update	{}: abra a ilha e clique em Atualizar
 {}d	{}d
 {}h	{}h
 {}m	{}min

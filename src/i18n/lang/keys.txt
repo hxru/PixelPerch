@@ -57,7 +57,6 @@ Caps Lock
 Cast
 Change
 Changing…
-Check for updates
 Checking the link…
 Choose files
 City
@@ -171,7 +170,6 @@ General
 Get LibreOffice
 Getting today's pictures…
 Ghibli
-GitHub couldn't be asked
 Glass
 Google Calendar, Outlook or Todoist, by their secret link
 Graphite
@@ -199,7 +197,6 @@ Images
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes
 In {} days
 Install
-Install and restart
 Install update
 Installed apps
 Installing. Windows asks for your permission for notifications…
@@ -402,7 +399,6 @@ Preview files with Space
 Printers and scanners
 Privacy and security
 Project
-Project page
 Push the pointer against the edge to bring the dock back
 Quick
 Quick Controls
@@ -519,7 +515,6 @@ The one playing
 The picture service didn't answer
 The shelf is full
 The update couldn't be put in place. Nothing has changed.
-The update is being fetched again
 The weather service didn't answer
 The window couldn't be opened.
 Their copies stay out of the history
@@ -529,7 +524,6 @@ Themes
 Then go to another folder or app and drag them out again
 There is no room for the pictures
 There is no room to work in
-There is no update
 There is no wallpaper of your own to go back to
 These never pop up
 Thin line
@@ -540,7 +534,6 @@ This file can't be read: {}
 This file couldn't be converted
 This file isn't whole ({} names)
 This is PixelPerch {}
-This is the newest
 This needs Microsoft Office or LibreOffice
 Thunderstorm
 Time's up
@@ -574,10 +567,8 @@ Until {}
 Untitled window
 Up to 8 calendars can be followed.
 Update
-Update ready
 Updated
 Updates
-Updates come from the Microsoft Store
 Use PixelPerch's taskbar
 VPN
 Version {}
@@ -668,7 +659,6 @@ under 1 min
 {} h
 {} h {} min
 {} is out of range
-{} is ready
 {} is taken by another app. Pick other keys in Settings, Tabs.
 {} min
 {} more, scroll here
@@ -680,7 +670,6 @@ under 1 min
 {} videos
 {} — {} windows
 {}, feels like {}
-{}: open the island and click Update
 {}d
 {}h
 {}m

@@ -38,7 +38,7 @@ use crate::calendar::feeds::{self, Check};
 use super::model::{Control, Page, Row, cards, chosen_language, languages, pages, slider_toml, slider_value, toggle_panel};
 use super::widgets::{self, INSET, Look, Pointer, R_CARD, R_CONTROL, WHITE, faint, lit};
 use crate::config::{self, Config, Rgba, Theme};
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::layout::RectF;
 use crate::log;
 use crate::render::device::RenderDevice;
