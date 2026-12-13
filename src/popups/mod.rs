@@ -26,7 +26,7 @@ pub enum PopupKind {
     Timer { minutes: u32 },
     /// A reminder from the Calendar tab.
     Reminder { what: String, when: String },
-    SmartReminder { id: u64, title: String, detail: String },
+    SmartReminder { id: u64, title: String, detail: String, actions: bool, type_icon: bool, duration_ms: u64 },
     /// `aumid`: the app it came from, opened by a click (empty: unknown).
     Notification { app: String, title: String, aumid: String },
     /// Something the Tools tab has done (or couldn't do).
@@ -45,7 +45,7 @@ impl PopupKind {
             PopupKind::Error(_) => ERROR_MS,
             PopupKind::Timer { .. } => TIMER_MS,
             PopupKind::Reminder { .. } => REMINDER_MS,
-            PopupKind::SmartReminder { .. } => 30_000,
+            PopupKind::SmartReminder { duration_ms, .. } => *duration_ms,
             PopupKind::Bluetooth { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
             _ => configured,
         }

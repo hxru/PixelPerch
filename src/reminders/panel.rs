@@ -6,17 +6,17 @@ use crate::events::AppEvent;
 use crate::ui::field::Field;
 
 #[derive(Default,PartialEq)]
-enum View { #[default] List, History, Schedule, Sound, Defaults }
+enum View { #[default] List, Presets, History, Schedule, Sound, Defaults }
 #[derive(Default)]
 pub struct ReminderPanel {
     view:View, fields:[Field;6], focus:Option<usize>, id:Option<u64>,
-    repeat:usize, prefs:SoundPrefs, inherit:bool, page:usize, message:String,
+    preset:Option<usize>, repeat:usize, prefs:SoundPrefs, inherit:bool, page:usize, message:String,
     imported: std::sync::Arc<std::sync::Mutex<Option<Result<String,String>>>>,
 }
 impl ReminderPanel {
     pub fn release(&mut self){if let Some(i)=self.focus.take(){self.fields[i].release();}}
     fn editor(&mut self,id:Option<u64>){
-        self.release(); self.id=id;self.message.clear();
+        self.release(); self.id=id; self.preset=None;self.message.clear();
         let d=data(); let r=id.and_then(|id|d.entries.iter().find(|r|r.id==id));
         let at=r.and_then(|r|local(if r.repeat==4 && r.anchor!=0{r.anchor}else{r.scheduled})).unwrap_or_else(||(Local::now()+chrono::Duration::minutes(1)).naive_local());
         self.fields[0].text=r.map(|r|r.title.clone()).unwrap_or_default();
@@ -30,10 +30,24 @@ impl ReminderPanel {
         self.prefs=r.and_then(|r|r.sound.clone()).unwrap_or(d.defaults);
         self.view=View::Schedule;
     }
+    fn edit_preset(&mut self,i:usize){
+        if i>=2{return;}
+        self.release();self.id=None;self.preset=Some(i);self.message.clear();
+        let d=data();let p=&d.presets[i];
+        self.fields[0].text=p.title.clone();self.fields[1].text=p.detail.clone();self.fields[4].text=p.interval.to_string();
+        self.inherit=p.sound.is_none();self.prefs=p.sound.clone().unwrap_or(d.defaults);self.view=View::Schedule;
+    }
     fn save(&mut self){
         self.release();
         let title=self.fields[0].text.trim().to_owned();
         if title.is_empty(){self.message="Enter a title".into();self.view=View::Schedule;return;}
+        if let Some(i)=self.preset{
+            let Some(interval)=self.fields[4].text.trim().parse::<u32>().ok().filter(|n|(1..=1440).contains(n))else{self.message="Enter an interval of 1–1440 minutes.".into();self.view=View::Schedule;return;};
+            if !self.inherit&&self.prefs.sound==6&&self.prefs.wav.is_empty(){self.message="Choose a WAV file first".into();self.view=View::Sound;return;}
+            let detail=self.fields[1].text.clone();let sound=(!self.inherit).then(||self.prefs.clone());
+            if change(|d|{let p=&mut d.presets[i];p.title=title;p.detail=detail;p.sound=sound;if p.interval!=interval{p.due=now()+i64::from(interval)*60;}p.interval=interval;}){self.view=View::Presets;self.preset=None;self.message="Preset saved.".into();}else{self.message=error();}
+            return;
+        }
         if self.fields[2].text.trim().is_empty(){self.message="Enter a date (YYYY-MM-DD).".into();self.view=View::Schedule;return;}
         if self.fields[3].text.trim().is_empty(){self.message="Enter a time (HH:MM).".into();self.view=View::Schedule;return;}
         let Some(at)=parse_time(&self.fields[2].text,&self.fields[3].text) else{self.message="Invalid date or time. Use YYYY-MM-DD and HH:MM.".into();self.view=View::Schedule;return;};
@@ -78,7 +92,7 @@ impl ReminderPanel {
         for(i,(l,a))in labels.iter().enumerate(){button(p,RectF{x:r.x+i as f32*(w+4.0),w,..r},l,matches!(a,ActionKind::Save|ActionKind::New|ActionKind::Done(_)),*a,hits);}
     }
     fn list(&self,p:&mut Painter,a:RectF,hits:&mut Vec<HitRegion>,history:bool){
-        let d=data(); let mut entries=d.entries;entries.sort_by_key(|r|(r.due,r.id));
+        let d=data(); let mut entries=d.active_entries();entries.sort_by_key(|r|(r.due,r.id));
         tile(p,RectF{x:a.x,y:a.y,w:32.0,h:32.0},'\u{E916}');
         Self::text(p,RectF{x:a.x+42.0,y:a.y,w:a.w-306.0,h:20.0},if history{"History"}else{"Reminders"},true);
         Self::text(p,RectF{x:a.x+42.0,y:a.y+18.0,w:a.w-306.0,h:16.0},&format!("{} {}",if history{d.history.len()}else{entries.len()},if history{"completed"}else{"scheduled"}),false);
@@ -108,9 +122,9 @@ impl ReminderPanel {
                 card(p,r,due);
                 tile(p,RectF{x:r.x+7.0,y:y+6.0,w:32.0,h:32.0},'\u{E916}');
                 Self::text(p,RectF{x:r.x+47.0,w:r.w-235.0,y:y+3.0,h:21.0,..r},&v.title,true);
-                Self::text(p,RectF{x:r.x+47.0,y:y+24.0,w:r.w-235.0,h:17.0,..r},&format!("{} · {}",if due{"Due now".into()}else{label(v.due)},REPEATS[v.repeat.min(4)]),false);
+                Self::text(p,RectF{x:r.x+47.0,y:y+24.0,w:r.w-235.0,h:17.0,..r},&format!("{} · {}",if due{"Due now".into()}else{label(v.due)},if preset_index(v.id).is_some(){"Preset"}else{REPEATS[v.repeat.min(4)]}),false);
                 let right=RectF{x:r.x+r.w-180.0,y:y+7.0,w:172.0,h:26.0};
-                Self::row(p,right,&[("Edit",ActionKind::Edit(v.id)),(if due{"Done"}else{"Delete"},if due{ActionKind::Done(v.id)}else{ActionKind::Delete(v.id)}),("Snooze",ActionKind::Snooze(v.id,5))],hits);
+                if preset_index(v.id).is_some(){button(p,right,"Manage in Settings",false,ActionKind::Manage,hits);}else{Self::row(p,right,&[("Edit",ActionKind::Edit(v.id)),(if due{"Done"}else{"Delete"},if due{ActionKind::Done(v.id)}else{ActionKind::Delete(v.id)}),("Snooze",ActionKind::Snooze(v.id,5))],hits);}
             }
         }
         let foot=RectF{y:a.y+a.h-26.0,h:25.0,..a};
@@ -190,8 +204,8 @@ impl ReminderPanel {
                 sub(p,RectF{x:a.x+68.0,y:a.y+39.0,w:a.w-208.0,h:22.0},&format!("{} scheduled · {} completed",d0.entries.len(),d0.history.len()));
                 button(p,RectF{x:a.x+a.w-130.0,y:a.y+22.0,w:118.0,h:32.0},"+ Add reminder",true,ActionKind::New,hits);
                 let nav=box_at(88.0,32.0);
-                let nw=(nav.w-12.0)/3.0;
-                for(i,(name,act,active))in [("Upcoming",ActionKind::Back,!history),("History",ActionKind::History,history),("Sound settings",ActionKind::Defaults,false)].into_iter().enumerate(){
+                let nw=(nav.w-18.0)/4.0;
+                for(i,(name,act,active))in [("Water & Move",ActionKind::Presets,false),("Upcoming",ActionKind::Back,!history),("History",ActionKind::History,history),("Sound settings",ActionKind::Defaults,false)].into_iter().enumerate(){
                     button(p,RectF{x:nav.x+i as f32*(nw+6.0),w:nw,..nav},name,active,act,hits);
                 }
                 let d=data();let mut entries=d.entries;entries.sort_by_key(|r|(r.due,r.id));
@@ -231,6 +245,32 @@ impl ReminderPanel {
                 if !err.is_empty(){sub(p,box_at(518.0,20.0),&err);}
                 else if !self.message.is_empty(){sub(p,box_at(518.0,20.0),&self.message);}
             }
+            View::Presets=>{
+                Self::row(p,box_at(0.0,34.0),&[("Upcoming",ActionKind::Back),("Water & Move",ActionKind::Presets),("Sound settings",ActionKind::Defaults),("+ Add reminder",ActionKind::New)],hits);
+                text(p,box_at(44.0,24.0),"Permanent reminders");
+                sub(p,box_at(70.0,20.0),"Enable a preset to start its recurring interval.");
+                let d=data();
+                for(i,pr)in d.presets.iter().enumerate(){
+                    let r=box_at(101.0+i as f32*92.0,82.0);
+                    card(p,r,pr.enabled);
+                    type_tile(p,RectF{x:r.x+12.0,y:r.y+16.0,w:42.0,h:42.0},preset_id(i),false);
+                    text(p,RectF{x:r.x+65.0,y:r.y+8.0,w:r.w-210.0,h:24.0},if i==0{"Water"}else{"Move"});
+                    sub(p,RectF{x:r.x+65.0,y:r.y+34.0,w:r.w-210.0,h:19.0},&format!("Every {} min",pr.interval));
+                    sub(p,RectF{x:r.x+65.0,y:r.y+55.0,w:r.w-210.0,h:17.0},&pr.title);
+                    button(p,RectF{x:r.x+r.w-140.0,y:r.y+13.0,w:60.0,h:29.0},if pr.enabled{"ON"}else{"OFF"},pr.enabled,ActionKind::TogglePreset(i),hits);
+                    button(p,RectF{x:r.x+r.w-74.0,y:r.y+13.0,w:62.0,h:29.0},"Edit",false,ActionKind::EditPreset(i),hits);
+                }
+                text(p,box_at(291.0,24.0),"Popup style");
+                let r=box_at(324.0,46.0);card(p,r,false);
+                text(p,RectF{x:r.x+12.0,w:r.w-110.0,..r},"Show Snooze & Done");
+                button(p,RectF{x:r.x+r.w-78.0,y:r.y+7.0,w:66.0,h:32.0},if d.show_actions{"ON"}else{"OFF"},d.show_actions,ActionKind::ToggleActions,hits);
+                let r=box_at(378.0,46.0);card(p,r,false);
+                text(p,RectF{x:r.x+12.0,w:r.w-110.0,..r},"Right-side type icon");
+                button(p,RectF{x:r.x+r.w-78.0,y:r.y+7.0,w:66.0,h:32.0},if d.show_type_icon{"ON"}else{"OFF"},d.show_type_icon,ActionKind::ToggleTypeIcon,hits);
+                text(p,box_at(433.0,22.0),"Auto dismiss (when actions are off)");
+                let sw=(a.w-18.0)/4.0;for(i,n)in [3,5,10,15].into_iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+6.0),y:a.y+460.0,w:sw,h:32.0},&format!("{n}s"),d.dismiss_seconds==n,ActionKind::DismissSeconds(n),hits);}
+                sub(p,box_at(503.0,22.0),if self.message.is_empty(){"Passive reminders repeat without pressing Done."}else{&self.message});
+            }
             View::Schedule=>{
                 Self::row(p,box_at(0.0,34.0),&[("Cancel",ActionKind::Back),("Schedule",ActionKind::Schedule),("Sound",ActionKind::Sound),("Save reminder",ActionKind::Save)],hits);
                 // Section headings and outlined input fields provide the form hierarchy.
@@ -245,6 +285,10 @@ impl ReminderPanel {
                 self.field(p,box_at(102.0,35.0),0,"e.g. Drink water",hits);
                 text(p,box_at(145.0,20.0),"Description (optional)");
                 self.field(p,box_at(168.0,35.0),1,"e.g. Take a moment to hydrate",hits);
+                if self.preset.is_some(){
+                    text(p,box_at(220.0,24.0),"Every (minutes)");self.field(p,box_at(247.0,35.0),4,"1–1440",hits);
+                    sub(p,box_at(291.0,22.0),"Repeats automatically while PixelPerch is running.");
+                }else{
                 text(p,RectF{w:(w-105.0).max(100.0),..col(211.0,0,20.0)},"Date (YYYY-MM-DD)");
                 button(p,RectF{x:a.x+w-96.0,y:a.y+208.0,w:96.0,h:23.0},"In 1 min",false,ActionKind::InOneMinute,hits);
                 text(p,col(211.0,1,20.0),"Time (24-hour HH:MM)");
@@ -260,7 +304,8 @@ impl ReminderPanel {
                     self.field(p,col(366.0,1,34.0),5,"23:59",hits);
                     sub(p,box_at(405.0,20.0),"Uses the scheduled time as the daily start.");
                 }
-                let info=box_at(447.0,64.0);
+                }
+                let info=box_at(if self.preset.is_some(){340.0}else{447.0},64.0);
                 card(p,info,true);
                 tile(p,RectF{x:info.x+10.0,y:info.y+12.0,w:38.0,h:38.0},'\u{E8D6}');
                 text(p,RectF{x:info.x+60.0,y:info.y+8.0,w:info.w-182.0,h:24.0},if self.inherit{"Default sound"}else{SOUNDS[self.prefs.sound.min(6)]});
@@ -319,6 +364,12 @@ impl ReminderPanel {
     pub fn handle(&mut self,a:ActionKind,hwnd:windows::Win32::Foundation::HWND,tx:Option<&crate::events::EventSender>)->bool {
         match a { 
             ActionKind::Manage=>{},
+            ActionKind::Presets=>{self.release();self.preset=None;self.view=View::Presets;self.message.clear();},
+            ActionKind::TogglePreset(i)=>toggle_preset(i),
+            ActionKind::EditPreset(i)=>self.edit_preset(i),
+            ActionKind::ToggleActions=>{change(|d|d.show_actions=!d.show_actions);},
+            ActionKind::ToggleTypeIcon=>{change(|d|d.show_type_icon=!d.show_type_icon);},
+            ActionKind::DismissSeconds(n)=>{change(|d|d.dismiss_seconds=n.clamp(3,30));},
             ActionKind::SelectRepeat(i)=>self.repeat=i.min(4),
             ActionKind::SelectMode(i)=>{self.inherit=false;self.prefs.mode=i.min(3);},
             ActionKind::SelectSound(i)=>{self.inherit=false;self.prefs.sound=i.min(6);},
@@ -334,7 +385,7 @@ impl ReminderPanel {
             ActionKind::New=>self.editor(None),
             ActionKind::Edit(id)=>self.editor(Some(id)),
             ActionKind::History=>{self.release();self.view=View::History;self.page=0;},
-            ActionKind::Back=>{self.release();self.view=View::List;self.page=0;},
+            ActionKind::Back=>{self.release();self.view=if self.preset.take().is_some(){View::Presets}else{View::List};self.page=0;},
             ActionKind::Defaults=>{self.release();self.prefs=data().defaults;self.view=View::Defaults;self.inherit=false;self.message.clear();},
             ActionKind::Schedule=>{self.release();self.view=View::Schedule;},
             ActionKind::Sound=>{self.release();self.view=View::Sound;},
@@ -370,7 +421,7 @@ impl Panel for ReminderPanel {
     fn on_open(&mut self,_:&mut Ctx){}
     fn on_close(&mut self,_:&mut Ctx){self.release();}
     fn draw(&mut self,p:&mut Painter,a:RectF,hits:&mut Vec<HitRegion>){
-        match self.view{View::List=>self.list(p,a,hits,false),View::History=>self.list(p,a,hits,true),View::Schedule=>self.schedule(p,a,hits),View::Sound|View::Defaults=>self.sound_page(p,a,hits)}
+        match self.view{View::List|View::Presets=>self.list(p,a,hits,false),View::History=>self.list(p,a,hits,true),View::Schedule=>self.schedule(p,a,hits),View::Sound|View::Defaults=>self.sound_page(p,a,hits)}
     }
     fn on_action(&mut self,a:&Action,ctx:&mut Ctx)->bool{
         let Action::Reminder(a)=a else{return false;};

@@ -626,7 +626,7 @@ impl App {
     // popup timers. No periodic repaint of an otherwise healthy island.
     fn recover_island(&mut self) {
         if self.paused { return; }
-        if self.presence == Presence::Hidden || self.presence == Presence::Slim {
+        if self.presence == Presence::Hidden || self.presence == Presence::Slim || self.presence == Presence::Smart {
             self.on_foreground();
         }
         if self.presence == Presence::Hidden { return; }
@@ -637,6 +637,8 @@ impl App {
                 self.size != k.size() || self.target_rect != self.popup_target(k.size(), Some(k)));
             if needs_sync { self.show_current_popup(); }
         }
+        // Never retain the thin line clipping region after returning to a pill.
+        if self.smart_region && !self.smart_line(){self.clear_smart_region();if self.size!=SizeClass::Expanded && !self.size.is_popup(){self.restore_closed(false);}}
         // A stale timer may have reset Smart Pill without moving its shape.
         if self.rest_changed() {
             self.restore_closed(false);
@@ -713,7 +715,7 @@ impl App {
         self.smart.reset();
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
-        let clickable = app_of_popup(current.as_ref()).is_some() || matches!(current.as_ref(), Some(PopupKind::SmartReminder { .. }));
+        let clickable = app_of_popup(current.as_ref()).is_some() || matches!(current.as_ref(), Some(PopupKind::SmartReminder { actions:true, .. }));
         let showing = current.as_ref().map(PopupKind::size);
         if self.size != SizeClass::Expanded {
             overlay::set_click_through(self.hwnd(), !clickable);
@@ -850,6 +852,7 @@ impl App {
         if self.smart_region {
             overlay::set_click_through(self.hwnd(), true);
             if overlay::set_smart_region(self.hwnd(), None) { self.smart_region = false; }
+            else {log::debug("smart region clear failed; will retry");}
         }
     }
 
@@ -902,8 +905,8 @@ impl App {
 
     fn popup_target(&self, size: SizeClass, kind: Option<&PopupKind>) -> RectI {
         let mut target = island_rect(self.island_area(), self.monitor.scale, &self.lyric_island(), size);
-        if size == SizeClass::Popup && matches!(kind, Some(PopupKind::SmartReminder { .. })) {
-            target.bottom = target.top + (crate::reminders::POPUP_HEIGHT * self.monitor.scale).round() as i32;
+        if size == SizeClass::Popup {
+            if let Some(PopupKind::SmartReminder {actions,..})=kind {target.bottom=target.top+(crate::reminders::popup_height(*actions)*self.monitor.scale).round() as i32;}
         }
         if size == SizeClass::Level && self.music_volume(kind) {
             let width = (self.lyric_island().collapsed_w.max(330.0) * self.monitor.scale).round() as i32;
@@ -941,6 +944,7 @@ impl App {
         self.target_rect = target;
         self.area = area;
         if self.smart_line() && (!animate || moved) { self.arm_smart_line(); }
+        if self.presence == Presence::Smart && !self.smart_line() {unsafe {let _=SetWindowPos(self.hwnd(),Some(HWND_TOPMOST),0,0,0,0,windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE|windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE|SWP_NOACTIVATE);}}
         self.keep_room();
         self.update_volume_keys();
         Ok(())
@@ -1056,8 +1060,8 @@ impl App {
                             let x = art.x + art.w + 3.0;
                             let right = full.x + full.w - LIVE_PAD - LIVE_BARS_W - 8.0;
                             popup::draw(p, RectF { x, y: 0.0, w: right - x, h: full.h }, k);
-                        } else if let PopupKind::SmartReminder { id, title, detail } = k {
-                            crate::reminders::draw_popup(p, full, *id, title, detail, &mut hits);
+                        } else if let PopupKind::SmartReminder { id, title, detail, actions, type_icon, .. } = k {
+                            crate::reminders::draw_popup(p, full, *id, title, detail, *actions, *type_icon, &mut hits);
                         } else {
                             popup::draw(p, full, k);
                         }

@@ -600,7 +600,7 @@ impl Win {
             Hit::Apps(h) => self.on_apps(h),
             Hit::Reminder(a) => {
                 self.view.reminders.handle(a, self.hwnd, None);
-                if matches!(a, crate::reminders::ActionKind::New | crate::reminders::ActionKind::Edit(_) | crate::reminders::ActionKind::Back | crate::reminders::ActionKind::History | crate::reminders::ActionKind::Sound | crate::reminders::ActionKind::Defaults | crate::reminders::ActionKind::Schedule | crate::reminders::ActionKind::Save) {self.view.scroll = 0.0;}
+                if matches!(a, crate::reminders::ActionKind::Presets | crate::reminders::ActionKind::EditPreset(_) | crate::reminders::ActionKind::New | crate::reminders::ActionKind::Edit(_) | crate::reminders::ActionKind::Back | crate::reminders::ActionKind::History | crate::reminders::ActionKind::Sound | crate::reminders::ActionKind::Defaults | crate::reminders::ActionKind::Schedule | crate::reminders::ActionKind::Save) {self.view.scroll = 0.0;}
             }
             Hit::ReminderVolume(track) => {
                 self.reminder_drag = Some(track);
