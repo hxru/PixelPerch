@@ -618,7 +618,15 @@ mod tests {
                 let text = set_value("", table, key, &value);
                 let parsed = crate::config::parse(&text);
                 assert!(parsed.is_ok(), "{table}.{key} = {value}: {:?}", parsed.err());
-                assert_eq!(parsed.unwrap(), c, "{table}.{key} default must round-trip");
+                let mut parsed = parsed.unwrap();
+                if (table, key) == ("custom", "dock_background_mode") {
+                    // An explicit default and the inherited legacy default are equivalent
+                    // for display, but must remain distinguishable in stored config.
+                    assert_eq!(parsed.custom.dock_background_mode, Some(c.custom.dock_mode()));
+                    assert_eq!(parsed.custom.dock_mode(), c.custom.dock_mode());
+                    parsed.custom.dock_background_mode = c.custom.dock_background_mode;
+                }
+                assert_eq!(parsed, c, "{table}.{key} default must round-trip");
             }
         }
     }
