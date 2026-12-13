@@ -539,7 +539,7 @@ impl Win {
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
             Hit::CustomProject => shell_open("https://github.com/hxru66/PixelPerch"),
-            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200")]),
+            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200"), ("jump_lists", "false")]),
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),

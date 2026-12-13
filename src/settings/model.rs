@@ -554,7 +554,7 @@ fn custom_page() -> Page {
             row("Smart Pill", "Shrink on hover over maximised windows", toggle("custom", "smart_pill", |c| c.custom.smart_pill)).apart(),
             row("Shrink delay", "", slider("custom", "smart_collapse_ms", 0.0, 1000.0, 25.0, " ms", |c| c.custom.smart_collapse_ms.min(1000) as f32)),
             row("Restore delay", "", slider("custom", "smart_restore_ms", 0.0, 1500.0, 25.0, " ms", |c| c.custom.smart_restore_ms.min(1500) as f32)),
-            row("Windows Integration", "Application Jump Lists — coming soon", Control::CustomInfo),
+            row("Windows Jump Lists", "Browser actions and Windows recent items", toggle("custom", "jump_lists", |c| c.custom.jump_lists)).apart(),
             row("Live Lyrics Island", "Synced lyrics in the closed notch — coming soon", Control::CustomInfo),
             row("Custom by hxru", "", Control::CustomCredits),
         ],

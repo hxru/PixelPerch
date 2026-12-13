@@ -236,6 +236,9 @@ fn icon_order(pin: Option<String>, entry: Option<String>, exe: &str, own_exe: &s
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum MenuCmd {
     TogglePin(String),
+    JumpNew(String),
+    JumpBrowser(String, super::jump_list::BrowserAction),
+    JumpDestination(String),
     CloseAll(String),
     EndTask(String),
     Open(String),
@@ -465,7 +468,7 @@ impl Host {
     pub(super) fn task_menu(&mut self, i: usize, g: usize) {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         let key = group.key.clone();
-        let items = task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task())
+        let mut items: Vec<MenuItem> = task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task())
             .into_iter()
             .map(|l| MenuItem {
                 label: tr(l.label()).to_string(),
@@ -479,6 +482,31 @@ impl Host {
                 },
             })
             .collect();
+        if self.custom.jump_lists {
+            let pin_keys = self.pin_entry(&group).map(|e| pins::keys_for(&e)).unwrap_or_default();
+            let window = self.first_window(&group);
+            let id = window.and_then(|w| w.aumid.as_deref()).or(pin_keys.aumid.as_deref());
+            let exe = window.map(|w| w.exe.clone()).filter(|e| !e.is_empty())
+                .or(pin_keys.exe).or_else(|| id.and_then(pins::program_of_app));
+            let mut extra = Vec::new();
+            if let Some(exe) = exe.filter(|e| super::jump_list::browser(e).is_some()) {
+                for (label, action) in super::jump_list::browser_actions(&exe) {
+                    extra.push(MenuItem { label: label.into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false,
+                        cmd: MenuCmd::JumpBrowser(exe.clone(), action) });
+                }
+            } else if self.launch_entry(&group).is_some() {
+                extra.push(MenuItem { label: "Open new instance".into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false,
+                    cmd: MenuCmd::JumpNew(key.clone()) });
+            }
+            if let Some(id) = id {
+                for (label, target) in super::jump_list::destinations(id) {
+                    extra.push(MenuItem { label, glyph: Some(GLYPH_OPEN), icon: None, bold: false,
+                        cmd: MenuCmd::JumpDestination(target) });
+                }
+            }
+            extra.append(&mut items);
+            items = extra;
+        }
         let anchor = self.bars[i].part_on_screen(BarHit::Task(g));
         self.toggle_menu(i, MenuOf::Task(key), items, anchor);
     }
@@ -601,6 +629,11 @@ impl Host {
         let groups = self.bar_groups(i);
         let find = |key: &str| groups.iter().position(|g| g.key == key);
         match cmd {
+            MenuCmd::JumpNew(key) => {
+                if let Some(g) = find(&key) { self.launch_group(&groups[g]); }
+            }
+            MenuCmd::JumpBrowser(exe, action) => super::jump_list::launch_browser(&exe, action),
+            MenuCmd::JumpDestination(target) => { pins::invoke_item(&target); }
             MenuCmd::TogglePin(key) => {
                 if let Some(g) = find(&key) {
                     self.toggle_pin(&groups[g]);

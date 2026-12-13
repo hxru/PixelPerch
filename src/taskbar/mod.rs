@@ -27,6 +27,7 @@ pub mod icons;
 pub mod layout;
 pub mod lang;
 pub mod lens;
+mod jump_list;
 pub mod numkeys;
 pub mod peek;
 mod peekbar;
