@@ -114,8 +114,7 @@ const POLL_MS: u32 = 100;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// One wheel notch: a finger's swipe turns the tabs by this much.
 const WHEEL_NOTCH: i32 = 120;
-/// Content fades: out fast when closing, in once the shape has mostly grown.
-const FADE_OUT_MS: i64 = 90;
+/// Content fades in during the shape transition, without waiting for a spring completion.
 const FADE_IN_MS: i64 = 160;
 const FADE_IN_DELAY_MS: i64 = 90;
 
@@ -696,11 +695,30 @@ impl App {
 
     /// Back to the closed island from a popup.
     fn close_popup(&mut self) {
+        self.restore_closed(true);
+    }
+
+    /// Prepare the new content at its target origin as soon as the shape
+    /// starts moving. A slow, interrupted or non-animated spring must never
+    /// leave a visible pill with its content faded out.
+    fn restore_closed(&mut self, animate: bool) {
         let _ = self.visual.set_bars(None);
-        let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
-        if let Err(e) = self.place(self.rest_size(), true) {
-            log::debug(&format!("popup close failed: {e}"));
+        let _ = self.visual.set_content_opacity(0.0);
+        if let Err(e) = self.place(self.rest_size(), animate) {
+            log::debug(&format!("closed island place failed: {e}"));
         }
+        if let Err(e) = self.visual.settle_content() {
+            log::debug(&format!("closed content settle failed: {e}"));
+        }
+        self.redraw();
+        if animate {
+            if self.visual.fade_content(1.0, FADE_IN_MS, 0).is_err() {
+                let _ = self.visual.set_content_opacity(1.0);
+            }
+        } else {
+            let _ = self.visual.set_content_opacity(1.0);
+        }
+        self.update_bars();
     }
 
     fn hwnd(&self) -> HWND {
@@ -793,11 +811,7 @@ impl App {
         if !self.rest_changed() {
             return;
         }
-        let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
-        let _ = self.visual.set_bars(None);
-        if let Err(e) = self.place(self.rest_size(), true) {
-            log::debug(&format!("rest size failed: {e}"));
-        }
+        self.restore_closed(true);
     }
 
     /// The content surface is always expanded-size; the island clip reveals part of it.
@@ -890,16 +904,12 @@ impl App {
         Ok(())
     }
 
-    /// A shape animation finished: fade the closed island's content back in.
+    /// Shape completion only settles geometry and the smart line's input.
+    /// Content is already drawn; an old completion must not restart its fade.
     fn finish_shrink(&mut self) {
         if let Err(e) = self.visual.settle_content() {
             log::debug(&format!("content settle failed: {e}"));
         }
-        if self.size != SizeClass::Expanded {
-            self.redraw();
-            let _ = self.visual.fade_content(1.0, FADE_IN_MS, 0);
-        }
-        self.update_bars();
         self.arm_smart_line();
     }
 
@@ -1156,11 +1166,8 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), TIMER_TICK);
         }
-        let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
         self.with_active(|p, ctx| p.on_close(ctx));
-        if let Err(e) = self.place(self.rest_size(), true) {
-            log::debug(&format!("collapse failed: {e}"));
-        }
+        self.restore_closed(true);
     }
 
     /// Runs `f` on the active panel with a context.
@@ -1600,19 +1607,15 @@ impl App {
         self.presence = new;
         if new == Presence::Hidden {
             self.collapse();
+        } else if self.size.is_popup() && self.popups.current(Self::now_ms()).is_some() {
+            // A foreground change during a live popup must not erase it.
+            self.show_current_popup();
         } else if self.size != SizeClass::Expanded {
-            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
             // Coming back from hidden: jump, don't animate from a stale shape.
-            if let Err(e) = self.place(self.rest_size(), !was_hidden) {
-                log::debug(&format!("presence place failed: {e}"));
-            }
-            if was_hidden {
-                self.redraw();
-                let _ = self.visual.set_content_opacity(1.0);
-            }
+            self.restore_closed(!was_hidden);
         }
-        let _ = self.visual.set_bars(None);
         self.apply_visibility();
+        self.update_bars();
     }
 
     /// Cursor poll: hover dwell opens the island; follows the cursor across
