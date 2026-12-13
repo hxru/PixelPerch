@@ -247,6 +247,7 @@ pub struct Bar {
     show_border: bool,
     background_opacity: f32,
     maximized_background: bool,
+    lightweight_background: bool,
     icon_background: bool,
     gap: f32,
     /// The edge a notch dock hangs from; `None` for an island.
@@ -403,6 +404,7 @@ impl Bar {
             show_border: true,
             background_opacity: 1.0,
             maximized_background: false,
+            lightweight_background: false,
             icon_background: true,
             gap,
             hang,
@@ -536,6 +538,9 @@ impl Bar {
     /// it, then `slide_in`.
     pub fn open_up(&mut self) -> Result<()> {
         self.tucking = false;
+        // The custom layout already places its fixed-capacity window in draw().
+        // Avoid first resizing to the smaller rest rect and then expanding again.
+        if self.lens_style.enabled { return Ok(()); }
         self.dock.map_or(Ok(()), |d| self.jump_to(d))
     }
 
@@ -717,16 +722,39 @@ impl Bar {
         }
         self.icon_background = custom.icon_background;
         if !self.icon_background { self.visual.set_highlight(None, 0.0, Rgba(0, 0, 0, 0))?; }
-        self.visual.set_theme(theme)?;
+        self.apply_background_theme(theme, custom)?;
         let opacity = custom.background_opacity_for(self.maximized_background);
         self.background_opacity = opacity;
         self.show_border = custom.dock_border && opacity > 0.0;
         self.visual.set_background_opacity(opacity)
     }
 
+    fn wants_lightweight_background(&self, theme: &Theme, custom: &crate::config::CustomCfg) -> bool {
+        self.maximized_background && custom.dock_lightweight_maximized && theme.backdrop == crate::config::Backdrop::Glass
+    }
+
+    fn apply_background_theme(&mut self, theme: &Theme, custom: &crate::config::CustomCfg) -> Result<()> {
+        let lightweight = self.wants_lightweight_background(theme, custom);
+        if lightweight {
+            // Keep the theme's color and translucent appearance, but avoid
+            // sampling a continuously changing application surface behind the dock.
+            let mut tint = theme.clone();
+            tint.backdrop = crate::config::Backdrop::Solid;
+            tint.tint = crate::render::glass_tint(tint.tint, false);
+            self.visual.set_theme(&tint)?;
+        } else {
+            self.visual.set_theme(theme)?;
+        }
+        self.lightweight_background = lightweight;
+        Ok(())
+    }
+
     /// The visible maximized state on this dock's own monitor.
-    pub fn update_adaptive_background(&mut self, maximized: bool, custom: &crate::config::CustomCfg) -> Result<bool> {
+    pub fn update_adaptive_background(&mut self, maximized: bool, custom: &crate::config::CustomCfg, theme: &Theme) -> Result<bool> {
         self.maximized_background = maximized;
+        if self.lightweight_background != self.wants_lightweight_background(theme, custom) {
+            self.apply_background_theme(theme, custom)?;
+        }
         let opacity = custom.background_opacity_for(maximized);
         let border = custom.dock_border && opacity > 0.0;
         if self.background_opacity == opacity && self.show_border == border { return Ok(false); }

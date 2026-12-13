@@ -773,6 +773,7 @@ pub struct CustomCfg {
     pub dock_transparent: bool,
     pub dock_background: bool,
     pub dock_background_mode: Option<DockBackgroundMode>,
+    pub dock_lightweight_maximized: bool,
     pub icon_background: bool,
     pub brightness_secondary: bool,
     pub dock_opacity: u32,
@@ -793,7 +794,7 @@ pub struct CustomCfg {
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, icon_background: true, brightness_secondary: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
+        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
     }
 }
 

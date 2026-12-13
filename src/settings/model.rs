@@ -546,6 +546,7 @@ fn custom_page() -> Page {
             row("Dock background mode", "Adaptive shows glass over maximized windows", Control::Choice { table: "custom", key: "dock_background_mode", options: &[("always", "Always"), ("never", "Never"), ("adaptive", "Adaptive")], get: |c| c.custom.dock_mode().name() }),
             row("Show icon background", "Show hover and active app highlights", toggle("custom", "icon_background", |c| c.custom.icon_background)),
             row("Background opacity", "", slider("custom", "dock_opacity", 0.0, 100.0, 5.0, "%", |c| c.custom.dock_opacity.min(100) as f32)),
+            row("Smooth maximized dock", "Use lightweight glass tint instead of live blur over maximized windows", toggle("custom", "dock_lightweight_maximized", |c| c.custom.dock_lightweight_maximized)),
             row("Show border", "Show the dock rim when the background is visible", toggle("custom", "dock_border", |c| c.custom.dock_border)),
             row("Custom magnification", "Use the custom dock animation", toggle("custom", "magnification", |c| c.custom.magnification)).apart(),
             row("Magnification scale", "", slider("custom", "magnification_scale", 100.0, 200.0, 5.0, "%", |c| c.custom.magnification_scale.clamp(100, 200) as f32)),

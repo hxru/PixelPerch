@@ -112,16 +112,21 @@ impl Host {
             let cover = cover_of(&here, screen.rect, dock, self.cfg.hiding());
             let busy = self.in_use(i);
             let next = self.bars[i].hiding.set_cover(cover, busy).set_panel(panel_here(&screen.id), busy);
-            self.apply_hiding(i, next);
+            let was_out = self.bars[i].hiding.place() == Place::Out;
             let maximized = here.iter().take_while(|s| !monitors::is_desktop(&s.class)).any(|s| s.maximised);
             let full = wants_full(self.cfg.width, maximized);
             let resize = self.bars[i].full != full;
             self.bars[i].full = full;
-            let background_changed = match self.bars[i].update_adaptive_background(maximized, &self.custom) {
+            let background_changed = match self.bars[i].update_adaptive_background(maximized, &self.custom, &self.theme) {
                 Ok(changed) => changed,
                 Err(e) => { log::debug(&format!("adaptive dock background failed: {e}")); false }
             };
-            if resize || background_changed { self.redraw(i); }
+            self.apply_hiding(i, next);
+            // A newly opened dock is already drawn by apply_hiding.
+            if was_out && self.bars[i].hiding.place() == Place::Out {
+                if resize { self.redraw(i); }
+                else if background_changed { self.bars[i].repaint(&self.dev, &self.text, &self.theme); }
+            }
         }
     }
 
