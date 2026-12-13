@@ -13,7 +13,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_LWIN};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HWND_TOPMOST, KillTimer, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    GetCursorPos, HWND_TOPMOST, IsWindowVisible, KillTimer, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
     SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, SWP_NOACTIVATE, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_LBUTTONDOWN,
     WM_LBUTTONUP,
     WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_MOUSEMOVE, WM_SYSCHAR, WM_SYSKEYUP, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_RBUTTONUP, WM_TIMER,
@@ -622,7 +622,35 @@ impl App {
         unsafe { GetTickCount64() }
     }
 
+    // The reminder clock also catches lost fullscreen events and expired
+    // popup timers. No periodic repaint of an otherwise healthy island.
+    fn recover_island(&mut self) {
+        if self.paused { return; }
+        if self.presence == Presence::Hidden || self.presence == Presence::Slim {
+            self.on_foreground();
+        }
+        if self.presence == Presence::Hidden { return; }
+        let now = Self::now_ms();
+        if self.size.is_popup() {
+            let current = self.popups.current(now).cloned();
+            let needs_sync = current.as_ref().is_none_or(|k|
+                self.size != k.size() || self.target_rect != self.popup_target(k.size(), Some(k)));
+            if needs_sync { self.show_current_popup(); }
+        }
+        // A stale timer may have reset Smart Pill without moving its shape.
+        if self.rest_changed() {
+            self.restore_closed(false);
+        }
+        if !unsafe { IsWindowVisible(self.hwnd()) }.as_bool() {
+            log::debug("island recovery: visible state but window hidden");
+            self.apply_visibility();
+            if self.size.is_popup() { self.show_current_popup(); }
+            else if self.size != SizeClass::Expanded { self.restore_closed(false); }
+        }
+    }
+
     fn tick_reminders(&mut self) {
+        self.recover_island();
         let due = crate::reminders::has_due();
         let screen = self.monitor.rect;
         let full = due && foreground::screen_state(&foreground::app_windows(screen), screen).0;
@@ -665,10 +693,24 @@ impl App {
     /// Shows the current popup (growing into popup size if needed) or, when
     /// none is left, returns to the closed island (or opens it if hovered).
     fn show_current_popup(&mut self) {
-        self.clear_smart_region();
-        self.smart.reset();
         let now = Self::now_ms();
         let current = self.popups.current(now).cloned();
+        // A queued WM_TIMER may arrive after collapse or a click has already
+        // closed the popup. Never reset the live smart line for that message.
+        if current.is_none() && !self.size.is_popup() {
+            unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP); }
+            return;
+        }
+        if self.paused || self.presence == Presence::Hidden {
+            // Keep the queue; its clock continues while hidden. Do not move
+            // or fade the window until it is visible again.
+            if current.is_none() {
+                unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP); }
+            }
+            return;
+        }
+        self.clear_smart_region();
+        self.smart.reset();
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
         let clickable = app_of_popup(current.as_ref()).is_some() || matches!(current.as_ref(), Some(PopupKind::SmartReminder { .. }));
@@ -694,13 +736,20 @@ impl App {
             let _ = self.visual.set_content_opacity(0.0);
             let _ = self.visual.set_bars(None);
             if let Err(e) = self.place(size, true) {
-                log::debug(&format!("popup place failed: {e}"));
-                return;
+                log::debug(&format!("popup place failed: {e}; retrying without animation"));
+                if let Err(e) = self.place(size, false) {
+                    log::debug(&format!("popup retry failed: {e}"));
+                    let _ = self.visual.set_content_opacity(1.0);
+                    unsafe { SetTimer(Some(self.hwnd()), TIMER_POPUP, 1000, None); }
+                    return;
+                }
             }
             // Popup content must start at the new origin even when shrinking.
             let _ = self.visual.settle_content();
             self.redraw();
-            let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+            if self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS).is_err() {
+                let _ = self.visual.set_content_opacity(1.0);
+            }
         } else {
             self.redraw();
         }
@@ -725,8 +774,13 @@ impl App {
         let _ = self.visual.set_bars(None);
         let _ = self.visual.set_content_opacity(0.0);
         if let Err(e) = self.place(self.rest_size(), animate) {
-            log::debug(&format!("closed island place failed: {e}"));
+            log::debug(&format!("closed island place failed: {e}; retrying without animation"));
+            if let Err(e) = self.place(self.rest_size(), false) {
+                log::debug(&format!("closed island retry failed: {e}"));
+            }
         }
+        // A popup or an expanded panel may previously have taken input.
+        if !self.smart_line() { overlay::set_click_through(self.hwnd(), true); }
         if let Err(e) = self.visual.settle_content() {
             log::debug(&format!("closed content settle failed: {e}"));
         }
@@ -1552,6 +1606,9 @@ impl App {
             self.collapse();
         }
         self.apply_visibility();
+        if !paused && self.presence != Presence::Hidden && self.size.is_popup() {
+            self.show_current_popup();
+        }
         self.refresh_rest();
     }
 
