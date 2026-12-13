@@ -861,7 +861,10 @@ impl View {
                 p.text(row.label, RectF { y: r.y + 12.0, h: 22.0, ..r }, &credit);
                 p.text(&format!("Custom Edition · v{}", crate::update::CUSTOM_VERSION), RectF { y: r.y + 36.0, h: 18.0, ..r }, &small);
                 p.text("Based on PixelPerch by Rover1218", RectF { y: r.y + 55.0, h: 18.0, ..r }, &small);
-                draw_buttons(p, &self.ptr, r.x + INSET, r.y + 82.0, [("Custom project", Hit::CustomProject), ("Reset custom settings", Hit::ResetCustom)], hits);
+                let buttons = [("Custom project", Hit::CustomProject), ("Reset custom settings", Hit::ResetCustom)];
+                let width = buttons.iter().map(|(label, _)| widgets::button_width(p, label)).sum::<f32>() + 10.0;
+                let x = r.x + ((r.w - width) / 2.0).max(INSET);
+                draw_buttons(p, &self.ptr, x, r.y + 82.0, buttons, hits);
             }
             Control::Language => self.draw_languages(p, r, hits),
             Control::Calendars => {
