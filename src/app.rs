@@ -848,6 +848,9 @@ impl App {
 
     fn popup_target(&self, size: SizeClass, kind: Option<&PopupKind>) -> RectI {
         let mut target = island_rect(self.island_area(), self.monitor.scale, &self.lyric_island(), size);
+        if size == SizeClass::Popup && matches!(kind, Some(PopupKind::SmartReminder { .. })) {
+            target.bottom = target.top + (crate::reminders::POPUP_HEIGHT * self.monitor.scale).round() as i32;
+        }
         if size == SizeClass::Level && self.music_volume(kind) {
             let width = (self.lyric_island().collapsed_w.max(330.0) * self.monitor.scale).round() as i32;
             let w = width.min(self.island_frame(self.island_area()).width());
@@ -944,6 +947,7 @@ impl App {
         let theme = self.cfg.current.active_theme().clone();
         let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
         let cw = if self.size == SizeClass::Collapsed || self.size.is_popup() { self.target_rect.width() as f32 / self.monitor.scale } else { cw };
+        let ch = if self.size.is_popup() { self.target_rect.height() as f32 / self.monitor.scale } else { ch };
         // Draw inside the body: a hanging notch's shoulders take the outer columns.
         let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
         let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };

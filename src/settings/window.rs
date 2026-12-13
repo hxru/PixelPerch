@@ -1143,7 +1143,7 @@ fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
         Control::DataFolder => 150.0,
         Control::Updates => 144.0,
         Control::CustomCredits => 126.0,
-        Control::Reminders => 506.0,
+        Control::Reminders => 566.0,
         Control::Calendars => calendars::height(feeds::feeds().len()),
         Control::Language => language_height(w),
         _ if r.desc.is_empty() => ROW_H,

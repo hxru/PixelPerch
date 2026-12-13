@@ -163,27 +163,52 @@ pub fn popup_action(a: ActionKind) {
         _=>{}
     }
 }
+// Reminders have their own subtle violet accent, even in a monochrome theme.
+pub const ACCENT: Rgba = Rgba(0xB4,0xA0,0xFF,0xFF);
+pub const INK: Rgba = Rgba(0x25,0x1B,0x40,0xFF);
+pub const POPUP_HEIGHT: f32 = 112.0;
+pub fn tint(alpha:u8)->Rgba { Rgba(ACCENT.0,ACCENT.1,ACCENT.2,alpha) }
+pub fn tile(p:&mut Painter,r:RectF,glyph:char){
+    p.round_rect(r,10.0,tint(0x25));
+    p.round_rect_stroke(r,10.0,1.0,tint(0x38));
+    p.icon(glyph,r,18.0,ACCENT);
+}
+pub fn card(p:&mut Painter,r:RectF,selected:bool){
+    let t=p.theme.text;
+    p.round_rect(r,12.0,if selected{tint(0x13)}else{Rgba(t.0,t.1,t.2,0x08)});
+    p.round_rect_stroke(r,12.0,1.0,if selected{tint(0x66)}else{Rgba(t.0,t.1,t.2,0x20)});
+}
 pub fn button(p:&mut Painter,r:RectF,label:&str,accent:bool,a:ActionKind,hits:&mut Vec<HitRegion>) {
     let t=p.theme.clone();
-    let c=if accent {Rgba(t.accent.0,t.accent.1,t.accent.2,0x65)} else {Rgba(t.text.0,t.text.1,t.text.2,0x19)};
-    p.round_rect(r,8.0,c);
-    p.text(label,r,&TextStyle{size:11.5,weight:600,color:t.text,align:Align::Center,..TextStyle::default()});
+    let primary=accent && matches!(a,ActionKind::New|ActionKind::Save|ActionKind::Done(_));
+    let c=if primary{ACCENT}else if accent{tint(0x28)}else{Rgba(t.text.0,t.text.1,t.text.2,0x0E)};
+    p.round_rect(r,9.0,c);
+    if !primary {p.round_rect_stroke(r,9.0,1.0,if accent{tint(0x88)}else{Rgba(t.text.0,t.text.1,t.text.2,0x23)});}
+    p.text(label,r,&TextStyle{size:12.0,weight:600,color:if primary{INK}else if accent{ACCENT}else{t.text},align:Align::Center,..TextStyle::default()});
     hits.push(HitRegion{rect:r,action:Action::Reminder(a),drag:false});
 }
 pub fn draw_popup(p:&mut Painter,r:RectF,id:u64,title:&str,detail:&str,hits:&mut Vec<HitRegion>) {
     let t=p.theme.clone();
     let menu=STATE.with_borrow(|s|s.snooze_menu);
-    p.icon('\u{EA8F}',RectF{x:r.x+9.0,y:r.y+7.0,w:24.0,h:24.0},16.0,t.accent);
-    p.text(title,RectF{x:r.x+39.0,y:r.y+4.0,w:r.w-50.0,h:20.0},&TextStyle{size:13.0,weight:700,color:t.text,..TextStyle::default()});
+    let pad=15.0;
+    let x=r.x+pad;
+    let w=r.w-2.0*pad;
+    let icon=RectF{x,y:r.y+13.0,w:44.0,h:44.0};
+    tile(p,icon,'\u{E916}');
+    p.text(if menu{"SNOOZE FOR"}else{"REMINDER · DUE NOW"},RectF{x:x+56.0,y:r.y+9.0,w:w-56.0,h:16.0},&TextStyle{size:10.0,weight:700,color:ACCENT,..TextStyle::default()});
+    p.text(title,RectF{x:x+56.0,y:r.y+26.0,w:w-56.0,h:23.0},&TextStyle{size:17.0,weight:700,color:t.text,..TextStyle::default()});
+    p.text(if detail.is_empty(){"It's time for your reminder."}else{detail},RectF{x:x+56.0,y:r.y+49.0,w:w-56.0,h:18.0},&TextStyle{size:12.0,color:t.subtext,..TextStyle::default()});
+    let y=r.y+r.h-35.0-8.0;
+    p.round_rect(RectF{x,y:y-5.0,w,h:1.0},0.5,Rgba(t.text.0,t.text.1,t.text.2,0x16));
     if menu {
-        let w=(r.w-30.0)/4.0;
-        for (i,m) in [5,10,15,30].into_iter().enumerate() {
-            button(p,RectF{x:r.x+8.0+i as f32*(w+4.0),y:r.y+30.0,w,h:23.0},&format!("{m} min"),false,ActionKind::Snooze(id,m),hits);
+        let bw=(w-15.0)/4.0;
+        for (i,m) in [5,10,15,30].into_iter().enumerate(){
+            button(p,RectF{x:x+i as f32*(bw+5.0),y,w:bw,h:31.0},&format!("{m} min"),false,ActionKind::Snooze(id,m),hits);
         }
     } else {
-        p.text(detail,RectF{x:r.x+12.0,y:r.y+29.0,w:(r.w-160.0).max(30.0),h:22.0},&TextStyle{size:11.0,color:t.subtext,..TextStyle::default()});
-        button(p,RectF{x:r.x+r.w-142.0,y:r.y+30.0,w:68.0,h:23.0},"Snooze",false,ActionKind::SnoozeMenu(id),hits);
-        button(p,RectF{x:r.x+r.w-69.0,y:r.y+30.0,w:59.0,h:23.0},"Done",true,ActionKind::Done(id),hits);
+        let bw=(w-8.0)/2.0;
+        button(p,RectF{x,y,w:bw,h:31.0},"Snooze",false,ActionKind::SnoozeMenu(id),hits);
+        button(p,RectF{x:x+bw+8.0,y,w:bw,h:31.0},"✓  Done",true,ActionKind::Done(id),hits);
     }
 }
 

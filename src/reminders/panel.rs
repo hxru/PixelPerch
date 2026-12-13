@@ -64,11 +64,12 @@ impl ReminderPanel {
     }
     fn text(p:&mut Painter,r:RectF,s:&str,strong:bool){
         let c=if strong{p.theme.text}else{p.theme.subtext};
-        p.text(s,r,&TextStyle{size:if strong{13.0}else{11.5},weight:if strong{600}else{400},color:c,..TextStyle::default()});
+        p.text(s,r,&TextStyle{size:if strong{14.0}else{12.0},weight:if strong{600}else{400},color:c,..TextStyle::default()});
     }
     fn field(&self,p:&mut Painter,r:RectF,i:usize,hint:&str,hits:&mut Vec<HitRegion>){
-        let t=p.theme.clone();p.round_rect(r,7.0,Rgba(t.text.0,t.text.1,t.text.2,0x17));
-        self.fields[i].draw(p,RectF{x:r.x+7.0,w:r.w-31.0,..r},hint,12.0);
+        let t=p.theme.clone();p.round_rect(r,9.0,Rgba(t.text.0,t.text.1,t.text.2,0x09));
+        p.round_rect_stroke(r,9.0,1.0,if self.fields[i].active(){ACCENT}else{Rgba(t.text.0,t.text.1,t.text.2,0x32)});
+        self.fields[i].draw(p,RectF{x:r.x+10.0,w:r.w-38.0,..r},hint,13.0);
         hits.push(HitRegion{rect:RectF{w:r.w-22.0,..r},action:Action::Reminder(ActionKind::Field(i)),drag:false});
         button(p,RectF{x:r.x+r.w-22.0,w:22.0,..r},"×",false,ActionKind::Clear(i),hits);
     }
@@ -78,25 +79,36 @@ impl ReminderPanel {
     }
     fn list(&self,p:&mut Painter,a:RectF,hits:&mut Vec<HitRegion>,history:bool){
         let d=data(); let mut entries=d.entries;entries.sort_by_key(|r|(r.due,r.id));
-        let top=RectF{h:26.0,..a};
-        Self::row(p,top,&[("Reminders",ActionKind::Back),("+ New",ActionKind::New),("History",ActionKind::History),("Manage in Settings",ActionKind::Manage)],hits);
+        tile(p,RectF{x:a.x,y:a.y,w:32.0,h:32.0},'\u{E916}');
+        Self::text(p,RectF{x:a.x+42.0,y:a.y,w:a.w-262.0,h:20.0},"Reminders",true);
+        Self::text(p,RectF{x:a.x+42.0,y:a.y+18.0,w:a.w-262.0,h:16.0},&format!("{} scheduled",entries.len()),false);
+        button(p,RectF{x:a.x+a.w-222.0,y:a.y+2.0,w:76.0,h:28.0},"History",history,ActionKind::History,hits);
+        button(p,RectF{x:a.x+a.w-140.0,y:a.y+2.0,w:140.0,h:28.0},"Manage in Settings",true,ActionKind::Manage,hits);
+        if history{button(p,RectF{x:a.x+42.0,y:a.y+2.0,w:100.0,h:27.0},"Upcoming",false,ActionKind::Back,hits);}
         let count=if history{d.history.len()}else{entries.len()};
-        let per=((a.h-65.0)/44.0).floor().max(1.0)as usize;
+        let per=((a.h-73.0)/49.0).floor().max(1.0)as usize;
         let page=self.page.min(count.saturating_sub(1)/per);
-        if count==0{Self::text(p,RectF{y:a.y+42.0,h:24.0,..a},if history{"No completed reminders"}else{"No reminders yet. Add one to get started."},false);}
+        if count==0{
+            let empty=RectF{y:a.y+42.0,h:(a.h-76.0).max(44.0),..a};
+            card(p,empty,false);
+            Self::text(p,RectF{x:empty.x+14.0,y:empty.y+6.0,w:empty.w-28.0,h:24.0,..empty},if history{"No completed reminders"}else{"You're all caught up"},true);
+            if !history{button(p,RectF{x:empty.x+14.0,y:empty.y+32.0,w:135.0,h:26.0},"+ Add reminder",true,ActionKind::New,hits);}
+        }
         for j in 0..per {
-            let i=page*per+j;let y=a.y+32.0+j as f32*44.0;
-            let r=RectF{y,h:40.0,..a};
-            let t=p.theme.clone();p.round_rect(r,9.0,Rgba(t.text.0,t.text.1,t.text.2,0x12));
+            let i=page*per+j;let y=a.y+39.0+j as f32*49.0;
+            let r=RectF{y,h:45.0,..a};
             if history{
                 let Some(h)=d.history.get(i)else{break};
+                card(p,r,false);
                 Self::text(p,RectF{x:r.x+8.0,w:r.w-16.0,h:20.0,..r},&h.title,true);
                 Self::text(p,RectF{x:r.x+8.0,y:y+20.0,w:r.w-16.0,h:18.0,..r},&label(h.at),false);
             }else{
                 let Some(v)=entries.get(i)else{break};
                 let due=v.due<=now();
-                Self::text(p,RectF{x:r.x+8.0,w:r.w-194.0,h:20.0,..r},&v.title,true);
-                Self::text(p,RectF{x:r.x+8.0,y:y+20.0,w:r.w-194.0,h:18.0,..r},&format!("{} · {}",if due{"Due".into()}else{label(v.due)},REPEATS[v.repeat.min(4)]),false);
+                card(p,r,due);
+                tile(p,RectF{x:r.x+7.0,y:y+6.0,w:32.0,h:32.0},'\u{E916}');
+                Self::text(p,RectF{x:r.x+47.0,w:r.w-235.0,y:y+3.0,h:21.0,..r},&v.title,true);
+                Self::text(p,RectF{x:r.x+47.0,y:y+24.0,w:r.w-235.0,h:17.0,..r},&format!("{} · {}",if due{"Due now".into()}else{label(v.due)},REPEATS[v.repeat.min(4)]),false);
                 let right=RectF{x:r.x+r.w-180.0,y:y+7.0,w:172.0,h:26.0};
                 Self::row(p,right,&[("Edit",ActionKind::Edit(v.id)),(if due{"Done"}else{"Delete"},if due{ActionKind::Done(v.id)}else{ActionKind::Delete(v.id)}),("Snooze",ActionKind::Snooze(v.id,5))],hits);
             }
@@ -170,39 +182,60 @@ impl ReminderPanel {
         match self.view {
             View::List|View::History=>{
                 let history=self.view==View::History;
-                Self::row(p,box_at(0.0,34.0),&[("Upcoming",ActionKind::Back),("History",ActionKind::History),("+ Add reminder",ActionKind::New),("Sound settings",ActionKind::Defaults)],hits);
+                let d0=data();
+                let hero=box_at(0.0,76.0);
+                card(p,hero,true);
+                tile(p,RectF{x:a.x+12.0,y:a.y+16.0,w:44.0,h:44.0},'\u{E916}');
+                p.text("Smart Reminders",RectF{x:a.x+68.0,y:a.y+10.0,w:a.w-208.0,h:27.0},&TextStyle{size:19.0,weight:700,color:t.text,..TextStyle::default()});
+                sub(p,RectF{x:a.x+68.0,y:a.y+39.0,w:a.w-208.0,h:22.0},&format!("{} scheduled · {} completed",d0.entries.len(),d0.history.len()));
+                button(p,RectF{x:a.x+a.w-130.0,y:a.y+22.0,w:118.0,h:32.0},"+ Add reminder",true,ActionKind::New,hits);
+                let nav=box_at(88.0,32.0);
+                let nw=(nav.w-12.0)/3.0;
+                for(i,(name,act,active))in [("Upcoming",ActionKind::Back,!history),("History",ActionKind::History,history),("Sound settings",ActionKind::Defaults,false)].into_iter().enumerate(){
+                    button(p,RectF{x:nav.x+i as f32*(nw+6.0),w:nw,..nav},name,active,act,hits);
+                }
                 let d=data();let mut entries=d.entries;entries.sort_by_key(|r|(r.due,r.id));
                 let count=if history{d.history.len()}else{entries.len()};
-                text(p,box_at(47.0,22.0),if history{"Completed reminders"}else{"Upcoming reminders"});
-                sub(p,box_at(70.0,18.0),&format!("{count} {}",if history{"completed"}else{"scheduled"}));
-                let per=5;
+                text(p,box_at(137.0,24.0),if history{"Completed reminders"}else{"Upcoming reminders"});
+                sub(p,box_at(162.0,18.0),&format!("{count} {}",if history{"completed"}else{"scheduled"}));
+                let per=4;
                 let page=self.page.min(count.saturating_sub(1)/per);
-                if count==0{sub(p,box_at(125.0,30.0),if history{"No completed reminders yet."}else{"No reminders yet. Select Add reminder to create one."});}
+                if count==0{
+                    card(p,box_at(190.0,152.0),false);
+                    let center=a.x+a.w/2.0;
+                    tile(p,RectF{x:center-20.0,y:a.y+205.0,w:40.0,h:40.0},'\u{E916}');
+                    p.text(if history{"No completed reminders yet"}else{"A little reminder goes a long way"},box_at(252.0,25.0),&TextStyle{size:15.0,weight:600,color:t.text,align:Align::Center,..TextStyle::default()});
+                    if !history{button(p,RectF{x:center-75.0,y:a.y+290.0,w:150.0,h:32.0},"+ Add reminder",true,ActionKind::New,hits);}
+                }
                 for j in 0..per {
-                    let idx=page*per+j;let r=box_at(100.0+j as f32*64.0,58.0);
+                    let idx=page*per+j;let r=box_at(190.0+j as f32*70.0,63.0);
                     if history {
                         let Some(h)=d.history.get(idx)else{break};
-                        p.round_rect(r,9.0,Rgba(t.text.0,t.text.1,t.text.2,0x12));
-                        text(p,RectF{x:r.x+12.0,w:r.w-24.0,y:r.y+5.0,h:24.0},&h.title);
-                        sub(p,RectF{x:r.x+12.0,w:r.w-24.0,y:r.y+30.0,h:20.0},&label(h.at));
+                        card(p,r,false);
+                        tile(p,RectF{x:r.x+10.0,y:r.y+11.0,w:40.0,h:40.0},'\u{E73E}');
+                        text(p,RectF{x:r.x+62.0,w:r.w-74.0,y:r.y+9.0,h:24.0},&h.title);
+                        sub(p,RectF{x:r.x+62.0,w:r.w-74.0,y:r.y+33.0,h:20.0},&label(h.at));
                     }else {
                         let Some(v)=entries.get(idx)else{break};
                         let due=v.due<=now();
-                        p.round_rect(r,9.0,Rgba(t.text.0,t.text.1,t.text.2,0x12));
-                        text(p,RectF{x:r.x+12.0,y:r.y+5.0,w:r.w-200.0,h:24.0},&v.title);
-                        sub(p,RectF{x:r.x+12.0,y:r.y+30.0,w:r.w-200.0,h:20.0},&format!("{} · {}",if due{"Due now".into()}else{label(v.due)},REPEATS[v.repeat.min(4)]));
+                        card(p,r,due);
+                        tile(p,RectF{x:r.x+10.0,y:r.y+11.0,w:40.0,h:40.0},'\u{E916}');
+                        text(p,RectF{x:r.x+62.0,y:r.y+8.0,w:r.w-250.0,h:25.0},&v.title);
+                        let repeat=if v.repeat==4{format!("Every {} min",v.interval)}else{REPEATS[v.repeat.min(4)].to_owned()};
+                        sub(p,RectF{x:r.x+62.0,y:r.y+33.0,w:r.w-250.0,h:20.0},&format!("{} · {repeat}",if due{"Due now".into()}else{label(v.due)}));
                         Self::row(p,RectF{x:r.x+r.w-180.0,y:r.y+15.0,w:170.0,h:28.0},&[("Edit",ActionKind::Edit(v.id)),(if due{"Done"}else{"Delete"},if due{ActionKind::Done(v.id)}else{ActionKind::Delete(v.id)}),("Snooze",ActionKind::Snooze(v.id,5))],hits);
                     }
                 }
-                if count>per {Self::row(p,box_at(427.0,30.0),&[("Previous",ActionKind::Page(-1)),("Next",ActionKind::Page(1))],hits);}
+                if count>per {Self::row(p,box_at(478.0,30.0),&[("Previous",ActionKind::Page(-1)),("Next",ActionKind::Page(1))],hits);}
                 let err=error();
-                if !err.is_empty(){sub(p,box_at(458.0,20.0),&err);}
-                else if !self.message.is_empty(){sub(p,box_at(458.0,20.0),&self.message);}
+                if !err.is_empty(){sub(p,box_at(518.0,20.0),&err);}
+                else if !self.message.is_empty(){sub(p,box_at(518.0,20.0),&self.message);}
             }
             View::Schedule=>{
                 Self::row(p,box_at(0.0,34.0),&[("Cancel",ActionKind::Back),("Schedule",ActionKind::Schedule),("Sound",ActionKind::Sound),("Save reminder",ActionKind::Save)],hits);
+                // Section headings and outlined input fields provide the form hierarchy.
                 if self.message.is_empty() {
-                    text(p,box_at(46.0,24.0),if self.id.is_some(){"Edit reminder"}else{"New reminder"});
+                    p.text(if self.id.is_some(){"Edit reminder"}else{"New reminder"},box_at(44.0,26.0),&TextStyle{size:19.0,weight:700,color:t.text,..TextStyle::default()});
                 } else {
                     let alert=box_at(43.0,30.0);
                     p.round_rect(alert,7.0,Rgba(0xB8,0x38,0x38,0x55));
@@ -219,7 +252,7 @@ impl ReminderPanel {
                 self.field(p,col(234.0,1,35.0),3,"HH:MM",hits);
                 text(p,box_at(278.0,20.0),"Repeat");
                 let sw=(a.w-16.0)/5.0;
-                for(i,name)in REPEATS.iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+301.0,w:sw,h:32.0},name,self.repeat==i,ActionKind::SelectRepeat(i),hits);}
+                for(i,name)in REPEATS.iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+301.0,w:sw,h:38.0},name,self.repeat==i,ActionKind::SelectRepeat(i),hits);}
                 if self.repeat==4 {
                     text(p,col(343.0,0,20.0),"Every (minutes)");
                     text(p,col(343.0,1,20.0),"End time (HH:MM)");
@@ -227,12 +260,17 @@ impl ReminderPanel {
                     self.field(p,col(366.0,1,34.0),5,"23:59",hits);
                     sub(p,box_at(405.0,20.0),"Uses the scheduled time as the daily start.");
                 }
-                sub(p,box_at(443.0,28.0),if self.message.is_empty(){"Sound options are available in the Sound tab above."}else{&self.message});
+                let info=box_at(447.0,64.0);
+                card(p,info,true);
+                tile(p,RectF{x:info.x+10.0,y:info.y+12.0,w:38.0,h:38.0},'\u{E8D6}');
+                text(p,RectF{x:info.x+60.0,y:info.y+8.0,w:info.w-182.0,h:24.0},if self.inherit{"Default sound"}else{SOUNDS[self.prefs.sound.min(6)]});
+                sub(p,RectF{x:info.x+60.0,y:info.y+33.0,w:info.w-182.0,h:20.0},"Customize audio and volume");
+                button(p,RectF{x:info.x+info.w-110.0,y:info.y+16.0,w:98.0,h:32.0},"Sound ›",false,ActionKind::Sound,hits);
             }
             View::Sound|View::Defaults=>{
                 let defaults=self.view==View::Defaults;
                 Self::row(p,box_at(0.0,34.0),&[("Back",if defaults{ActionKind::Back}else{ActionKind::Schedule}),("Preview Sound",ActionKind::Preview),("Save",ActionKind::Save)],hits);
-                text(p,box_at(41.0,24.0),if defaults{"Default reminder sound"}else{"Reminder sound"});
+                p.text(if defaults{"Bubble Pop Collection"}else{"Reminder sound"},box_at(41.0,26.0),&TextStyle{size:19.0,weight:700,color:t.text,..TextStyle::default()});
                 if !defaults {
                     button(p,box_at(67.0,28.0),if self.inherit{"Use default sound: ON"}else{"Use default sound: OFF"},self.inherit,ActionKind::Inherit,hits);
                 } else {
@@ -240,11 +278,17 @@ impl ReminderPanel {
                 }
                 let prefs=if self.inherit{data().defaults}else{self.prefs.clone()};
                 for(i,name)in SOUNDS.iter().take(6).enumerate(){
-                    let r=col(102.0+(i/2)as f32*41.0,i%2,35.0);
-                    button(p,RectF{w:r.w-58.0,..r},name,prefs.sound==i,ActionKind::SelectSound(i),hits);
-                    button(p,RectF{x:r.x+r.w-54.0,w:54.0,..r},"▶ Play",false,ActionKind::PreviewSound(i),hits);
+                    let r=col(102.0+(i/2)as f32*55.0,i%2,49.0);
+                    card(p,r,prefs.sound==i);
+                    let icon=RectF{x:r.x+7.0,y:r.y+9.0,w:31.0,h:31.0};
+                    p.round_rect(icon,8.0,tint(0x25));
+                    p.icon('\u{E8D6}',icon,15.0,ACCENT);
+                    p.text(name,RectF{x:r.x+44.0,y:r.y+4.0,w:r.w-91.0,h:22.0},&TextStyle{size:12.0,weight:600,color:t.text,..TextStyle::default()});
+                    sub(p,RectF{x:r.x+44.0,y:r.y+26.0,w:r.w-91.0,h:18.0},if prefs.sound==i{"Selected"}else{"Bubble sound"});
+                    hits.push(HitRegion{rect:RectF{w:r.w-45.0,..r},action:Action::Reminder(ActionKind::SelectSound(i)),drag:false});
+                    button(p,RectF{x:r.x+r.w-40.0,y:r.y+9.0,w:32.0,h:31.0},"▶",false,ActionKind::PreviewSound(i),hits);
                 }
-                let r=box_at(228.0,34.0);
+                let r=box_at(275.0,34.0);
                 if prefs.wav.is_empty(){
                     button(p,r,"Choose custom WAV",false,ActionKind::ChooseWav,hits);
                 }else{
@@ -252,23 +296,23 @@ impl ReminderPanel {
                     button(p,RectF{x:r.x+r.w-188.0,w:94.0,..r},"Change WAV",false,ActionKind::ChooseWav,hits);
                     button(p,RectF{x:r.x+r.w-90.0,w:90.0,..r},"▶ Play WAV",false,ActionKind::PreviewSound(6),hits);
                 }
-                text(p,box_at(272.0,20.0),"Playback mode");
+                text(p,box_at(322.0,20.0),"Playback mode");
                 let sw=(a.w-12.0)/4.0;
-                for(i,name)in MODES.iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+295.0,w:sw,h:30.0},name,prefs.mode==i,ActionKind::SelectMode(i),hits);}
+                for(i,name)in MODES.iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+345.0,w:sw,h:30.0},name,prefs.mode==i,ActionKind::SelectMode(i),hits);}
                 if prefs.mode==1 {
-                    sub(p,box_at(332.0,18.0),"Repeat sound every");
+                    sub(p,box_at(381.0,18.0),"Repeat sound every");
                     let sw=(a.w-12.0)/4.0;
-                    for(i,n)in [5,10,15,30].into_iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+352.0,w:sw,h:26.0},&format!("{n}s"),prefs.seconds==n,ActionKind::SelectSoundInterval(n),hits);}
+                    for(i,n)in [5,10,15,30].into_iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+401.0,w:sw,h:26.0},&format!("{n}s"),prefs.seconds==n,ActionKind::SelectSoundInterval(n),hits);}
                 }
                 let v=prefs.volume.min(100);
-                text(p,RectF{w:110.0,..box_at(390.0,30.0)},&format!("Volume {v}%"));
-                let track=RectF{x:a.x+115.0,y:a.y+390.0,w:a.w-123.0,h:30.0};
+                text(p,RectF{w:110.0,..box_at(440.0,30.0)},&format!("Volume {v}%"));
+                let track=RectF{x:a.x+115.0,y:a.y+440.0,w:a.w-123.0,h:30.0};
                 let frac=f32::from(v)/100.0;
                 p.round_rect(RectF{y:track.y+13.0,h:5.0,..track},2.5,Rgba(t.text.0,t.text.1,t.text.2,0x25));
-                p.progress(RectF{y:track.y+13.0,h:5.0,..track},frac,t.accent);
+                p.progress(RectF{y:track.y+13.0,h:5.0,..track},frac,ACCENT);
                 p.round_rect(RectF{x:track.x+track.w*frac-7.0,y:track.y+9.0,w:14.0,h:14.0},7.0,t.text);
                 hits.push(HitRegion{rect:track,action:Action::Reminder(ActionKind::VolumeTrack),drag:true});
-                sub(p,box_at(433.0,24.0),if self.message.is_empty(){"Reminder volume is independent of music and Windows volume."}else{&self.message});
+                sub(p,box_at(482.0,24.0),if self.message.is_empty(){"Reminder volume is independent of music and Windows volume."}else{&self.message});
             }
         }
     }
