@@ -13,9 +13,18 @@ use offer::Offer;
 pub const PAGE: &str = "https://github.com/Rover1218/PixelPerch";
 pub const SPONSOR: &str = "https://github.com/sponsors/Rover1218";
 pub const UPSTREAM_RELEASES: &str = "https://github.com/Rover1218/PixelPerch/releases";
-pub const CUSTOM_PROJECT: &str = "https://github.com/hxru66/PixelPerch";
-pub const CUSTOM_VERSION: &str = "1.0.6";
+pub const CUSTOM_PROJECT: &str = "https://github.com/hxru/PixelPerch";
+pub const CUSTOM_VERSION: &str = "1.0.7-preview.1";
 pub const UPSTREAM_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Only a verified numeric upstream release can select a release page.
+pub fn changelog_url() -> String {
+    match status() {
+        Status::Upstream { version, .. } if offer::version_of(&version).is_some() =>
+            format!("{UPSTREAM_RELEASES}/tag/v{version}"),
+        _ => UPSTREAM_RELEASES.to_string(),
+    }
+}
 const METADATA: &str = "https://github.com/Rover1218/PixelPerch/releases/latest/download/update.json";
 const EVERY: Duration = Duration::from_secs(10 * 60);
 const FIRST: Duration = Duration::from_secs(20);

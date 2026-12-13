@@ -1723,7 +1723,7 @@ impl App {
             Status::Upstream { version, .. } => version.clone(),
             _ => String::new(),
         };
-        if update::note(s) {
+        if update::note(s) && self.cfg.current.custom.notify_upstream_updates {
             self.note(GLYPH_UPDATE, "Upstream update available", &format!("v{version}: custom integration required. See Settings."));
         }
         crate::settings::window::refresh();

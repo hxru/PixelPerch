@@ -540,8 +540,8 @@ impl Win {
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
             Hit::CustomProject => shell_open(crate::update::CUSTOM_PROJECT),
-            Hit::UpstreamReleases => shell_open(crate::update::UPSTREAM_RELEASES),
-            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_background", "true"), ("dock_background_mode", "\"always\""), ("dock_lightweight_maximized", "true"), ("icon_background", "true"), ("brightness_secondary", "false"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200"), ("jump_lists", "false"), ("live_lyrics", "false"), ("lyrics_max_width", "350"), ("lyrics_animation", "\"fade\"")]),
+            Hit::UpstreamReleases => shell_open(&crate::update::changelog_url()),
+            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_background", "true"), ("dock_background_mode", "\"always\""), ("dock_lightweight_maximized", "true"), ("icon_background", "true"), ("brightness_secondary", "false"), ("notify_upstream_updates", "true"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200"), ("jump_lists", "false"), ("live_lyrics", "false"), ("lyrics_max_width", "350"), ("lyrics_animation", "\"fade\"")]),
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),
@@ -1128,7 +1128,7 @@ fn draw_updates(p: &mut Painter, ptr: &Pointer, r: RectF, status: &Status, hits:
     if let Some(words) = words {
         p.text(&words, RectF { x: r.x + INSET, y: r.y + 72.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
     }
-    draw_buttons(p, ptr, r.x + INSET, r.y + 100.0, [(label, hit), ("Upstream releases", Hit::UpstreamReleases), ("Custom project", Hit::CustomProject)], hits);
+    draw_buttons(p, ptr, r.x + INSET, r.y + 100.0, [(label, hit), ("View Changelog", Hit::UpstreamReleases), ("Custom project", Hit::CustomProject)], hits);
 }
 
 /// What a theme card says: the built-in ones in the current language,
