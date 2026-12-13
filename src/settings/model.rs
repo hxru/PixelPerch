@@ -51,6 +51,10 @@ pub enum Control {
     Player,
     /// The languages as chips (`general.language`).
     Language,
+    /// Planned custom features, without non-functional switches.
+    CustomInfo,
+    /// Custom edition credit and repository link.
+    CustomCredits,
 }
 
 pub struct Row {
@@ -83,6 +87,7 @@ impl Control {
                 | Control::AiAssistants
                 | Control::AiAdd
                 | Control::Player
+                | Control::CustomCredits
         )
     }
 }
@@ -526,7 +531,25 @@ pub fn pages() -> Vec<Page> {
             ],
         },
         Page { title: k!("Data & about"), glyph: '\u{E946}', subtitle: k!("Where things are kept, and the version"), colour: Rgba(0xA0, 0x71, 0x4F, 0xFF), rows: vec![row(k!("Data folder"), k!("Settings and clipboard history live here"), Control::DataFolder), row(k!("Updates"), "", Control::Updates)] },
+        custom_page(),
     ]
+}
+
+/// Custom edition labels are intentionally English; original translations stay intact.
+fn custom_page() -> Page {
+    Page {
+        title: "Custom Features",
+        glyph: '\u{E713}',
+        subtitle: "Personalize PixelPerch with hxru's custom features",
+        colour: Rgba(0x82, 0x6C, 0xE8, 0xFF),
+        rows: vec![
+            row("Dock Appearance", "Transparent background and opacity — coming soon", Control::CustomInfo),
+            row("Smart Pill", "Collapse on hover and restore on mouse leave — coming soon", Control::CustomInfo),
+            row("Windows Integration", "Application Jump Lists — coming soon", Control::CustomInfo),
+            row("Live Lyrics Island", "Synced lyrics in the closed notch — coming soon", Control::CustomInfo),
+            row("Custom by hxru", "", Control::CustomCredits),
+        ],
+    }
 }
 
 /// The `panels` list after switching `name` on or off; switched-on tabs go

@@ -100,6 +100,7 @@ enum Hit {
     OpenData,
     OpenConfig,
     Project,
+    CustomProject,
     Support,
     CheckUpdate,
     InstallUpdate,
@@ -536,6 +537,7 @@ impl Win {
             Hit::OpenData => shell_open(&config::data_dir().to_string_lossy()),
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
+            Hit::CustomProject => shell_open("https://github.com/hxru66/PixelPerch"),
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),
@@ -665,8 +667,14 @@ impl View {
         p.round_rect(RectF { x: 0.0, y: 0.0, w: SIDEBAR_W, h }, 0.0, faint(0x06));
         p.round_rect(RectF { x: SIDEBAR_W - 1.0, y: 0.0, w: 1.0, h }, 0.0, faint(0x0E));
         draw_brand(p);
+        // Fit the additional custom page even at the minimum window height.
+        let step = ((h - NAV_TOP - 2.0) / self.pages.len() as f32).clamp(1.0, NAV_STEP);
+        let nav_h = NAV_H.min(step - 2.0).max(1.0);
         for (i, page) in self.pages.iter().enumerate() {
-            let r = RectF { x: 12.0, y: NAV_TOP + i as f32 * NAV_STEP, w: SIDEBAR_W - 24.0, h: NAV_H };
+            let r = RectF { x: 12.0, y: NAV_TOP + i as f32 * step, w: SIDEBAR_W - 24.0, h: nav_h };
+            if page.title == "Custom Features" {
+                widgets::hairline(p, 16.0, r.y - 2.0, SIDEBAR_W - 32.0);
+            }
             self.draw_nav(p, r, page, i == self.page);
             hits.push((r, Hit::Nav(i)));
         }
@@ -806,7 +814,9 @@ impl View {
         if look != Look::Idle {
             p.round_rect(r.inset(4.0), R_CARD - 4.0, lit(0x00, look));
         }
-        self.draw_label(p, r, row);
+        if !matches!(row.control, Control::CustomCredits) {
+            self.draw_label(p, r, row);
+        }
         let cy = r.y + r.h / 2.0;
         let right = r.x + r.w - INSET;
         match &row.control {
@@ -840,6 +850,16 @@ impl View {
             }
             Control::DataFolder => draw_data(p, &self.ptr, r, hits),
             Control::Updates => draw_updates(p, &self.ptr, r, &crate::update::status(), hits),
+            Control::CustomInfo => {},
+            Control::CustomCredits => {
+                let credit = TextStyle { size: 15.0, weight: 600, color: Rgba(0xC4, 0xB5, 0xFD, 0xFF), align: Align::Center, ..TextStyle::default() };
+                let small = TextStyle { size: 12.0, color: faint(0xB0), align: Align::Center, ..TextStyle::default() };
+                p.text(row.label, RectF { y: r.y + 12.0, h: 22.0, ..r }, &credit);
+                p.text("Custom Edition · development build", RectF { y: r.y + 36.0, h: 18.0, ..r }, &small);
+                p.text("Based on PixelPerch by Rover1218", RectF { y: r.y + 55.0, h: 18.0, ..r }, &small);
+                let button = widgets::button(p, &self.ptr, r.x + INSET, r.y + 82.0, "Custom project");
+                hits.push((button, Hit::CustomProject));
+            }
             Control::Language => self.draw_languages(p, r, hits),
             Control::Calendars => {
                 let mut cal = Vec::new();
@@ -1034,6 +1054,7 @@ fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
         Control::Muted | Control::Skipped => 100.0,
         Control::DataFolder => 150.0,
         Control::Updates => 112.0,
+        Control::CustomCredits => 126.0,
         Control::Calendars => calendars::height(feeds::feeds().len()),
         Control::Language => language_height(w),
         _ if r.desc.is_empty() => ROW_H,
@@ -1202,6 +1223,12 @@ mod tests {
                 assert!(r.x >= 0.0 && r.x + r.w <= W && r.y + r.h > 0.0, "{}: {h:?} at {r:?}", page.title);
             }
         }
+    }
+
+    #[test]
+    fn custom_page_has_a_working_project_link() {
+        let hits = drawn("settings-custom", &view("Custom Features", Pointer::default()));
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::CustomProject)));
     }
 
     #[test]
