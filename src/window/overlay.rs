@@ -145,6 +145,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+/// Restrict the overlay to the visible thin line. Windows owns the region
+/// after SetWindowRgn succeeds; clearing it restores the full frame.
+pub fn set_smart_region(hwnd: HWND, rect: Option<crate::layout::RectI>) -> bool {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+    unsafe {
+        let region = rect.map(|r| CreateRectRgn(r.left, r.top, r.right, r.bottom));
+        if region.is_some_and(|r| r.0.is_null()) { return false; }
+        let ok = SetWindowRgn(hwnd, region, true) != 0;
+        if !ok {
+            if let Some(r) = region { let _ = DeleteObject(r.into()); }
+        }
+        ok
+    }
+}
+
 /// Lets mouse input pass through the window to whatever is underneath
 /// (closed island) or catches it again (open island).
 pub fn set_click_through(hwnd: HWND, on: bool) {

@@ -36,7 +36,7 @@ use crate::popups::volume_keys::{self, VolumeKeys};
 use crate::setup::identity::Outcome;
 use crate::popups::{self as popup, PopupKind, PopupQueue};
 use crate::preview::{Preview, Signal};
-use crate::presence::{HoverDwell, Presence, catch_zone, hover_zone, presence, rest_size};
+use crate::presence::{HoverDwell, Presence, SmartPill, catch_zone, hover_zone, custom_presence, rest_size};
 use crate::render::device::RenderDevice;
 use crate::render::island::IslandVisual;
 use crate::search::panel::SearchAction;
@@ -134,6 +134,8 @@ pub struct App {
     size: SizeClass,
     presence: Presence,
     dwell: HoverDwell,
+    smart: SmartPill,
+    smart_region: bool,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -328,6 +330,8 @@ impl App {
             size: SizeClass::Collapsed,
             presence: Presence::Normal,
             dwell: HoverDwell::default(),
+            smart: SmartPill::default(),
+            smart_region: false,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -636,6 +640,8 @@ impl App {
     /// Shows the current popup (growing into popup size if needed) or, when
     /// none is left, returns to the closed island (or opens it if hovered).
     fn show_current_popup(&mut self) {
+        self.clear_smart_region();
+        self.smart.reset();
         let now = Self::now_ms();
         let current = self.popups.current(now);
         // A notification can be clicked to open its app; the rest let
@@ -694,7 +700,40 @@ impl App {
     fn rest_size(&self) -> SizeClass {
         let live = self.panels.iter().any(|p| p.live().is_some());
         let island = &self.cfg.current.island;
-        rest_size(self.presence, live, island.idle, island.music_line)
+        if self.presence == Presence::Smart && self.smart.slim { SizeClass::Slim }
+        else { rest_size(self.presence, live, island.idle, island.music_line) }
+    }
+
+    /// Only the line takes input, and only after the shape has settled.
+    fn smart_line(&self) -> bool {
+        self.presence == Presence::Smart && self.smart.slim && self.size == SizeClass::Slim && !self.paused
+    }
+
+    fn clear_smart_region(&mut self) {
+        if self.smart_region {
+            overlay::set_click_through(self.hwnd(), true);
+            if overlay::set_smart_region(self.hwnd(), None) { self.smart_region = false; }
+        }
+    }
+
+    fn arm_smart_line(&mut self) {
+        if !self.smart_line() || self.smart_region { return; }
+        let t = self.target_rect;
+        let w = self.window_rect;
+        let local = RectI { left: t.left - w.left, top: t.top - w.top, right: t.right - w.left, bottom: t.bottom - w.top };
+        if overlay::set_smart_region(self.hwnd(), Some(local)) {
+            self.smart_region = true;
+            overlay::set_click_through(self.hwnd(), false);
+        }
+    }
+
+    fn smart_hover_zone(&self) -> RectI {
+        let island = &self.cfg.current.island;
+        let live = self.panels.iter().any(|p| p.live().is_some());
+        let size = rest_size(Presence::Smart, live, island.idle, island.music_line);
+        let pill = island_rect(self.area, self.monitor.scale, island, size);
+        let line = island_rect(self.area, self.monitor.scale, island, SizeClass::Slim);
+        pill.union(&line)
     }
 
     /// Whether music started or ended while closed, for another size.
@@ -728,6 +767,7 @@ impl App {
     /// the island springs to its new size and place inside it. The window
     /// moves only for another monitor or island settings.
     pub fn place(&mut self, size: SizeClass, animate: bool) -> Result<()> {
+        self.clear_smart_region();
         let island = &self.cfg.current.island;
         let scale = self.monitor.scale;
         let area = self.island_area();
@@ -744,6 +784,7 @@ impl App {
         self.size = size;
         self.target_rect = target;
         self.area = area;
+        if self.smart_line() && (!animate || moved) { self.arm_smart_line(); }
         self.keep_room();
         self.update_volume_keys();
         Ok(())
@@ -794,6 +835,7 @@ impl App {
             let _ = self.visual.fade_content(1.0, FADE_IN_MS, 0);
         }
         self.update_bars();
+        self.arm_smart_line();
     }
 
     /// Where the island's top-left is in the window (pixels): the window has
@@ -935,6 +977,8 @@ impl App {
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
             return;
         }
+        self.clear_smart_region();
+        self.smart.reset();
         // Reminders behind the one showing come once it is closed again.
         self.waiting.extend(self.popups.clear());
         unsafe {
@@ -1303,11 +1347,14 @@ impl App {
         }
         self.update_foreground_watch();
         self.tell_tabs();
+        self.clear_smart_region();
+        self.smart.reset();
         self.presence = self.compute_presence();
         if self.size != SizeClass::Expanded {
             self.size = self.rest_size();
         }
         self.refresh_monitor();
+        self.on_foreground();
         self.apply_visibility();
         self.update_sources();
         self.redraw();
@@ -1317,6 +1364,8 @@ impl App {
         self.paused = paused;
         taskbar::set_paused(paused);
         if paused {
+            self.clear_smart_region();
+            self.smart.reset();
             self.collapse();
         }
         self.apply_visibility();
@@ -1339,13 +1388,11 @@ impl App {
     }
 
     fn set_polling(&mut self, on: bool) {
-        if on == self.polling {
-            return;
-        }
+        if !on && !self.polling { return; }
         self.polling = on;
         unsafe {
             if on {
-                SetTimer(Some(self.hwnd()), TIMER_POLL, POLL_MS, None);
+                SetTimer(Some(self.hwnd()), TIMER_POLL, if self.presence == Presence::Smart { 25 } else { POLL_MS }, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_POLL);
             }
@@ -1355,6 +1402,11 @@ impl App {
     fn refresh_monitor(&mut self) {
         self.monitor_count = monitors::enumerate().len();
         if let Some(m) = choose_monitor(&self.cfg.current) {
+            if m.id != self.monitor.id {
+                self.clear_smart_region();
+                self.smart.reset();
+                if self.presence == Presence::Smart && self.size == SizeClass::Slim { self.size = self.rest_size(); }
+            }
             self.monitor = m;
         }
         if let Err(e) = self.resize_content().and_then(|_| self.place(self.size, false)) {
@@ -1372,7 +1424,7 @@ impl App {
     /// Foreground hooks run only when something depends on them.
     fn update_foreground_watch(&self) {
         let i = &self.cfg.current.island;
-        if i.hide_in_fullscreen || i.dodge != Dodge::Off || taskbar::enabled() {
+        if i.hide_in_fullscreen || i.dodge != Dodge::Off || self.cfg.current.custom.smart_pill || taskbar::enabled() {
             foreground::start(self.hwnd());
         } else {
             foreground::stop();
@@ -1383,7 +1435,7 @@ impl App {
         let cfg = &self.cfg.current.island;
         let screen = self.monitor.rect;
         let (fullscreen, maximized) = foreground::screen_state(&foreground::app_windows(screen), screen);
-        presence(fullscreen, maximized, cfg)
+        custom_presence(fullscreen, maximized, cfg, self.cfg.current.custom.smart_pill)
     }
 
     fn on_foreground(&mut self) {
@@ -1392,6 +1444,9 @@ impl App {
             return;
         }
         let was_hidden = self.presence == Presence::Hidden;
+        self.clear_smart_region();
+        self.smart.reset();
+        self.dwell = HoverDwell::default();
         self.presence = new;
         if new == Presence::Hidden {
             self.collapse();
@@ -1433,7 +1488,15 @@ impl App {
             }
             return;
         }
-        if self.dwell.update(inside, now, delay) {
+        let smart = self.presence == Presence::Smart && !self.size.is_popup();
+        if smart {
+            let inside_pill = self.smart_hover_zone().contains(pt.x, pt.y);
+            let c = &self.cfg.current.custom;
+            if self.smart.update(inside_pill, now, c.smart_collapse_ms.min(1000), c.smart_restore_ms.min(1500)) {
+                self.refresh_rest();
+            }
+            self.dwell.update(false, now, delay);
+        } else if self.dwell.update(inside, now, delay) {
             self.pick_first_tab();
             let ids: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
             self.active = tab_on_open(self.popups.current(now), &ids, self.active);
@@ -1609,6 +1672,7 @@ impl App {
                 taskbar::on_foreground();
                 Some(LRESULT(0))
             }
+            WM_LBUTTONDOWN if self.smart_line() => Some(LRESULT(0)),
             WM_LBUTTONDOWN => {
                 let (x, y) = self.dip_from_lparam(lparam);
                 // A mouse may drag a tab; a finger swipes between them.
@@ -1875,6 +1939,14 @@ impl App {
                     self.brightness_primed = true;
                 }
                 Some(LRESULT(1))
+            }
+            WM_LBUTTONUP if self.smart_line() => {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() && self.target_rect.contains(pt.x, pt.y) {
+                    self.pick_first_tab();
+                    self.expand();
+                }
+                Some(LRESULT(0))
             }
             WM_LBUTTONUP if self.size.is_popup() => {
                 if let Some(id) = app_of_popup(self.popups.current(Self::now_ms())).map(str::to_owned) {

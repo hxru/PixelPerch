@@ -753,11 +753,14 @@ pub struct CustomCfg {
     pub magnification_range: u32,
     pub magnification_ms: u32,
     pub magnification_displace: bool,
+    pub smart_pill: bool,
+    pub smart_collapse_ms: u32,
+    pub smart_restore_ms: u32,
 }
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true }
+        Self { dock_transparent: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200 }
     }
 }
 

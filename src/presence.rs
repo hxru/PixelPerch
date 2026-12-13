@@ -10,6 +10,8 @@ pub enum Presence {
     Hidden,
     /// A thin line at the top edge (a maximized window is under the island).
     Slim,
+    /// A maximised window is underneath; the custom hover state chooses the size.
+    Smart,
     Normal,
 }
 
@@ -24,10 +26,42 @@ pub fn presence(fullscreen: bool, maximized: bool, cfg: &IslandCfg) -> Presence 
     Presence::Normal
 }
 
+/// Smart Pill takes precedence over dodge only over maximised, non-fullscreen windows.
+pub fn custom_presence(fullscreen: bool, maximized: bool, cfg: &IslandCfg, enabled: bool) -> Presence {
+    if enabled && maximized && !fullscreen { Presence::Smart } else { presence(fullscreen, maximized, cfg) }
+}
+
+/// Delayed two-way transition. The caller supplies the original pill's
+/// hover zone even when the thin line is showing.
+#[derive(Default)]
+pub struct SmartPill {
+    pub slim: bool,
+    since: Option<u64>,
+}
+
+impl SmartPill {
+    pub fn update(&mut self, inside: bool, now: u64, collapse_ms: u32, restore_ms: u32) -> bool {
+        if inside == self.slim {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        let delay = if inside { collapse_ms } else { restore_ms };
+        if now.saturating_sub(since) < delay as u64 { return false; }
+        self.slim = inside;
+        self.since = None;
+        true
+    }
+
+    pub fn reset(&mut self) { *self = Self::default(); }
+}
+
 /// The size the island takes while closed; `live` is whether something
 /// (music) is going on, and `music_line` keeps the thin line through it.
 pub fn rest_size(presence: Presence, live: bool, idle: Idle, music_line: bool) -> SizeClass {
     match (presence, live, idle) {
+        (Presence::Smart, false, Idle::Clock) => SizeClass::Idle,
+        (Presence::Smart, _, _) => SizeClass::Collapsed,
         (Presence::Slim, _, _) | (_, false, Idle::Line) => SizeClass::Slim,
         (_, true, _) if music_line => SizeClass::Slim,
         (_, false, Idle::Clock) => SizeClass::Idle,
@@ -107,6 +141,34 @@ mod tests {
 
     fn cfg(hide: bool, dodge: Dodge) -> IslandCfg {
         IslandCfg { hide_in_fullscreen: hide, dodge, ..IslandCfg::default() }
+    }
+
+    #[test]
+    fn smart_mode_respects_fullscreen_and_original_dodge_when_disabled() {
+        let c = cfg(true, Dodge::Slim);
+        assert_eq!(custom_presence(false, true, &c, true), Presence::Smart);
+        assert_eq!(custom_presence(true, true, &c, true), Presence::Hidden);
+        assert_eq!(custom_presence(false, true, &c, false), Presence::Slim);
+        assert_eq!(custom_presence(false, false, &c, true), Presence::Normal);
+        assert_eq!(rest_size(Presence::Smart, false, Idle::Line, false), SizeClass::Collapsed);
+        assert_eq!(rest_size(Presence::Smart, true, Idle::Clock, true), SizeClass::Collapsed);
+    }
+
+    #[test]
+    fn smart_pill_restores_only_after_leaving_the_original_zone() {
+        let mut s = SmartPill::default();
+        assert!(s.update(true, 0, 0, 200));
+        assert!(s.slim);
+        assert!(!s.update(true, 1000, 0, 200));
+        assert!(!s.update(false, 1100, 0, 200));
+        assert!(!s.update(true, 1200, 0, 200));
+        assert!(!s.update(false, 1300, 0, 200));
+        assert!(s.update(false, 1500, 0, 200));
+        assert!(!s.slim);
+        assert!(!s.update(true, 1600, 100, 200));
+        assert!(s.update(true, 1700, 100, 200));
+        s.reset();
+        assert!(!s.slim);
     }
 
     #[test]
