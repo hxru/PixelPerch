@@ -24,7 +24,7 @@ impl ReminderPanel {
         self.fields[2].text=at.format("%Y-%m-%d").to_string();
         self.fields[3].text=at.format("%H:%M").to_string();
         self.fields[4].text=r.map(|r|r.interval.to_string()).unwrap_or("60".into());
-        self.fields[5].text=r.map(|r|r.end.clone()).unwrap_or("17:00".into());
+        self.fields[5].text=r.map(|r|r.end.clone()).unwrap_or("23:59".into());
         self.repeat=r.map(|r|r.repeat).unwrap_or(0).min(4);
         self.inherit=r.is_none_or(|r|r.sound.is_none());
         self.prefs=r.and_then(|r|r.sound.clone()).unwrap_or(d.defaults);
@@ -34,12 +34,16 @@ impl ReminderPanel {
         self.release();
         let title=self.fields[0].text.trim().to_owned();
         if title.is_empty(){self.message="Enter a title".into();self.view=View::Schedule;return;}
-        let Some(at)=parse_time(&self.fields[2].text,&self.fields[3].text) else{self.message="Use YYYY-MM-DD and HH:MM".into();self.view=View::Schedule;return;};
+        if self.fields[2].text.trim().is_empty(){self.message="Enter a date (YYYY-MM-DD).".into();self.view=View::Schedule;return;}
+        if self.fields[3].text.trim().is_empty(){self.message="Enter a time (HH:MM).".into();self.view=View::Schedule;return;}
+        let Some(at)=parse_time(&self.fields[2].text,&self.fields[3].text) else{self.message="Invalid date or time. Use YYYY-MM-DD and HH:MM.".into();self.view=View::Schedule;return;};
         if at+59<now() && self.id.is_none(){self.message="Choose a future time".into();self.view=View::Schedule;return;}
-        let interval=self.fields[4].text.parse::<u32>().ok().filter(|n|(1..=1440).contains(n));
-        let end=self.fields[5].text.clone();
-        if self.repeat==4 && (interval.is_none() || chrono::NaiveTime::parse_from_str(&end,"%H:%M").ok().zip(local(at).map(|d|d.time())).is_none_or(|(e,s)|e<s)){
-            self.message="Interval 1–1440 min; end must follow start".into();self.view=View::Schedule;return;
+        let interval=self.fields[4].text.trim().parse::<u32>().ok().filter(|n|(1..=1440).contains(n));
+        let end=self.fields[5].text.trim().to_owned();
+        if self.repeat==4 {
+            if interval.is_none(){self.message="Enter an interval of 1–1440 minutes.".into();self.view=View::Schedule;return;}
+            let Some(end_time)=chrono::NaiveTime::parse_from_str(end.trim(),"%H:%M").ok() else{self.message="Enter an end time (HH:MM).".into();self.view=View::Schedule;return;};
+            if local(at).is_none_or(|d|end_time<d.time()){self.message="End time cannot be earlier than the start time.".into();self.view=View::Schedule;return;}
         }
         if !self.inherit && self.prefs.sound==6 && self.prefs.wav.is_empty(){self.message="Choose a WAV file first".into();self.view=View::Sound;return;}
         let detail=self.fields[1].text.clone();
@@ -56,7 +60,7 @@ impl ReminderPanel {
             let day=same.map_or_else(||local(at).map_or(1,|d|d.day()),|r|r.day);
             d.entries.retain(|r|r.id!=id);
             d.entries.push(Reminder{id,title,detail,scheduled,anchor,due,repeat,interval:interval.unwrap_or(60),end,day,sound});
-        }){self.view=View::List;self.page=0;self.message.clear();}else{self.message=error();}
+        }){self.view=View::List;self.page=0;self.message="Reminder saved successfully.".into();}else{self.message=error();}
     }
     fn text(p:&mut Painter,r:RectF,s:&str,strong:bool){
         let c=if strong{p.theme.text}else{p.theme.subtext};
@@ -191,16 +195,25 @@ impl ReminderPanel {
                     }
                 }
                 if count>per {Self::row(p,box_at(427.0,30.0),&[("Previous",ActionKind::Page(-1)),("Next",ActionKind::Page(1))],hits);}
-                let err=error();if !err.is_empty(){sub(p,box_at(458.0,16.0),&err);}
+                let err=error();
+                if !err.is_empty(){sub(p,box_at(458.0,20.0),&err);}
+                else if !self.message.is_empty(){sub(p,box_at(458.0,20.0),&self.message);}
             }
             View::Schedule=>{
                 Self::row(p,box_at(0.0,34.0),&[("Cancel",ActionKind::Back),("Schedule",ActionKind::Schedule),("Sound",ActionKind::Sound),("Save reminder",ActionKind::Save)],hits);
-                text(p,box_at(46.0,24.0),if self.id.is_some(){"Edit reminder"}else{"New reminder"});
+                if self.message.is_empty() {
+                    text(p,box_at(46.0,24.0),if self.id.is_some(){"Edit reminder"}else{"New reminder"});
+                } else {
+                    let alert=box_at(43.0,30.0);
+                    p.round_rect(alert,7.0,Rgba(0xB8,0x38,0x38,0x55));
+                    p.text(&self.message,RectF{x:alert.x+8.0,w:alert.w-16.0,..alert},&TextStyle{size:12.0,weight:600,color:Rgba(0xFF,0xC2,0xC2,0xFF),..TextStyle::default()});
+                }
                 text(p,box_at(79.0,20.0),"Title");
                 self.field(p,box_at(102.0,35.0),0,"e.g. Drink water",hits);
                 text(p,box_at(145.0,20.0),"Description (optional)");
                 self.field(p,box_at(168.0,35.0),1,"e.g. Take a moment to hydrate",hits);
-                text(p,col(211.0,0,20.0),"Date (YYYY-MM-DD)");
+                text(p,RectF{w:(w-105.0).max(100.0),..col(211.0,0,20.0)},"Date (YYYY-MM-DD)");
+                button(p,RectF{x:a.x+w-96.0,y:a.y+208.0,w:96.0,h:23.0},"In 1 min",false,ActionKind::InOneMinute,hits);
                 text(p,col(211.0,1,20.0),"Time (24-hour HH:MM)");
                 self.field(p,col(234.0,0,35.0),2,"YYYY-MM-DD",hits);
                 self.field(p,col(234.0,1,35.0),3,"HH:MM",hits);
@@ -211,7 +224,7 @@ impl ReminderPanel {
                     text(p,col(343.0,0,20.0),"Every (minutes)");
                     text(p,col(343.0,1,20.0),"End time (HH:MM)");
                     self.field(p,col(366.0,0,34.0),4,"60",hits);
-                    self.field(p,col(366.0,1,34.0),5,"17:00",hits);
+                    self.field(p,col(366.0,1,34.0),5,"23:59",hits);
                     sub(p,box_at(405.0,20.0),"Uses the scheduled time as the daily start.");
                 }
                 sub(p,box_at(443.0,28.0),if self.message.is_empty(){"Sound options are available in the Sound tab above."}else{&self.message});
@@ -268,6 +281,12 @@ impl ReminderPanel {
             ActionKind::SelectSoundInterval(n)=>{self.inherit=false;self.prefs.seconds=n.clamp(5,30);},
             ActionKind::PreviewSound(i)=>self.preview(Some(i)),
 
+            ActionKind::InOneMinute=>{
+                let at=(Local::now()+chrono::Duration::minutes(1)).naive_local();
+                self.fields[2].text=at.format("%Y-%m-%d").to_string();
+                self.fields[3].text=at.format("%H:%M").to_string();
+                self.message.clear();
+            }
             ActionKind::New=>self.editor(None),
             ActionKind::Edit(id)=>self.editor(Some(id)),
             ActionKind::History=>{self.release();self.view=View::History;self.page=0;},
@@ -298,6 +317,7 @@ impl ReminderPanel {
     }
     pub fn input(&mut self,c:char)->bool{
         let Some(i)=self.focus else{return false;};
+        self.message.clear();
         if c=='\r'||c=='\u{1b}'{self.release();}else{self.fields[i].type_char(c);}true
     }
  }

@@ -842,6 +842,13 @@ impl View {
         }
         p.pop_clip();
         hits.retain(|(r, h)| matches!(h, Hit::Nav(_)) || shows(*r));
+        // Reminder controls scrolled under the fixed heading must not steal clicks.
+        for (r, h) in hits.iter_mut() {
+            if matches!(h, Hit::Reminder(_)) {
+                let top=r.y.max(view.y); let bottom=(r.y+r.h).min(view.y+view.h);
+                r.y=top; r.h=(bottom-top).max(0.0);
+            }
+        }
     }
 
     /// The island as it will look: closed and open, in the current theme.
