@@ -66,6 +66,7 @@ pub enum AppEvent {
     TimerEnded(u64),
     /// A reminder's time has come.
     ReminderDue,
+    ReminderSound(Result<String, String>),
     /// The followed calendars were fetched again.
     CalendarsChanged,
     /// A calendar event starts soon (local minutes).

@@ -1414,6 +1414,7 @@ impl App {
             | AppEvent::Weather { .. }
             | AppEvent::TimerEnded(_)
             | AppEvent::ReminderDue
+            | AppEvent::ReminderSound(_)
             | AppEvent::CalendarsChanged
             | AppEvent::EventSoon { .. }
             | AppEvent::Wallpaper(_)
@@ -2133,7 +2134,12 @@ impl App {
                             if !crate::reminders::is_due(id) {
                                 self.popups.dismiss_smart(id, Self::now_ms());
                                 self.dwell.block_until_leave();
-                                self.show_current_popup();
+                                if self.popups.current(Self::now_ms()).is_some() {self.show_current_popup();}
+                                else {
+                                    unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP); }
+                                    overlay::set_click_through(self.hwnd(), true);
+                                    self.close_popup();
+                                }
                             } else { self.redraw(); }
                         }
                     }

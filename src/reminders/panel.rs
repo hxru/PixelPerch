@@ -17,7 +17,7 @@ impl ReminderPanel {
     fn editor(&mut self,id:Option<u64>){
         self.release(); self.id=id;self.message.clear();
         let d=data(); let r=id.and_then(|id|d.entries.iter().find(|r|r.id==id));
-        let at=r.and_then(|r|local(r.scheduled)).unwrap_or_else(||(Local::now()+chrono::Duration::minutes(1)).naive_local());
+        let at=r.and_then(|r|local(if r.repeat==4 && r.anchor!=0{r.anchor}else{r.scheduled})).unwrap_or_else(||(Local::now()+chrono::Duration::minutes(1)).naive_local());
         self.fields[0].text=r.map(|r|r.title.clone()).unwrap_or_default();
         self.fields[1].text=r.map(|r|r.detail.clone()).unwrap_or_default();
         self.fields[2].text=at.format("%Y-%m-%d").to_string();
@@ -40,6 +40,7 @@ impl ReminderPanel {
         if self.repeat==4 && (interval.is_none() || chrono::NaiveTime::parse_from_str(&end,"%H:%M").ok().zip(local(at).map(|d|d.time())).is_none_or(|(e,s)|e<s)){
             self.message="Interval 1–1440 min; end must follow start".into();self.view=View::Schedule;return;
         }
+        if !self.inherit && self.prefs.sound==6 && self.prefs.wav.is_empty(){self.message="Choose a WAV file first".into();self.view=View::Sound;return;}
         let detail=self.fields[1].text.clone();
         let sound=(!self.inherit).then(||self.prefs.clone());
         let id=self.id;
@@ -47,9 +48,13 @@ impl ReminderPanel {
         if change(|d|{
             let old=id.and_then(|id|d.entries.iter().find(|r|r.id==id)).cloned();
             let id=id.unwrap_or_else(||{d.serial=d.serial.saturating_add(1);d.serial});
-            let due=old.as_ref().filter(|r|r.scheduled==at).map_or(at,|r|r.due);
+            let same=old.as_ref().filter(|r|r.repeat==repeat && (r.scheduled==at || (r.repeat==4 && r.anchor==at)));
+            let due=same.map_or(at,|r|r.due);
+            let scheduled=same.map_or(at,|r|r.scheduled);
+            let anchor=same.map_or(at,|r|if r.anchor==0 {at}else{r.anchor});
+            let day=same.map_or_else(||local(at).map_or(1,|d|d.day()),|r|r.day);
             d.entries.retain(|r|r.id!=id);
-            d.entries.push(Reminder{id,title,detail,scheduled:at,due,repeat,interval:interval.unwrap_or(60),end,day:local(at).map_or(1,|d|d.day()),sound});
+            d.entries.push(Reminder{id,title,detail,scheduled,anchor,due,repeat,interval:interval.unwrap_or(60),end,day,sound});
         }){self.view=View::List;self.page=0;self.message.clear();}else{self.message=error();}
     }
     fn text(p:&mut Painter,r:RectF,s:&str,strong:bool){
@@ -118,11 +123,17 @@ impl ReminderPanel {
         let y=if defaults{30.0}else{60.0};
         button(p,r(y,0.0,w),&format!("{} ›",SOUNDS[self.prefs.sound.min(6)]),false,ActionKind::CycleSound,hits);
         button(p,r(y,w+6.0,w),&format!("{} ›",MODES[self.prefs.mode.min(3)]),false,ActionKind::CycleMode,hits);
-        let v=self.prefs.volume;let vw=(a.w-8.0)/3.0;
-        Self::row(p,r(y+30.0,0.0,a.w),&[("− 5%",ActionKind::Volume(-5)),(&format!("Volume {v}%"),ActionKind::Volume(0)),("+ 5%",ActionKind::Volume(5))],hits);
-        let _=vw;
+        let v=self.prefs.volume;
+        Self::text(p,r(y+30.0,0.0,95.0),&format!("Volume {v}%"),true);
+        let track=r(y+30.0,100.0,a.w-108.0);
+        let t=p.theme.clone();
+        p.round_rect(RectF{y:track.y+10.0,h:5.0,..track},2.5,Rgba(t.text.0,t.text.1,t.text.2,0x25));
+        let f=f32::from(v.min(100))/100.0;
+        p.progress(RectF{y:track.y+10.0,h:5.0,..track},f,t.accent);
+        p.round_rect(RectF{x:track.x+track.w*f-6.0,y:track.y+6.0,w:12.0,h:12.0},6.0,t.text);
+        hits.push(HitRegion{rect:track,action:Action::Reminder(ActionKind::VolumeTrack),drag:true});
         if self.prefs.mode==1{button(p,r(y+60.0,0.0,w),&format!("Every {} sec ›",self.prefs.seconds),false,ActionKind::SoundInterval,hits);}
-        if self.prefs.sound==6{Self::text(p,r(y+60.0,w+6.0,w),"data/reminder.wav",false);}
+        if self.prefs.sound==6{button(p,r(y+60.0,w+6.0,w),if self.prefs.wav.is_empty(){"Choose WAV"}else{"Change WAV"},false,ActionKind::ChooseWav,hits);}
         Self::text(p,RectF{y:a.y+a.h-22.0,h:22.0,..a},if self.message.is_empty(){"Volume affects reminders only. Custom WAV: 16-bit PCM."}else{&self.message},false);
     }
 }
@@ -147,12 +158,15 @@ impl Panel for ReminderPanel{
             ActionKind::Clear(i)=>{self.fields[i].text.clear();},
             ActionKind::CycleRepeat=>self.repeat=(self.repeat+1)%REPEATS.len(),
             ActionKind::CycleMode=>{self.inherit=false;self.prefs.mode=(self.prefs.mode+1)%MODES.len();},
-            ActionKind::CycleSound=>{self.inherit=false;self.prefs.sound=(self.prefs.sound+1)%SOUNDS.len();self.prefs.wav=crate::config::data_dir().join("reminder.wav").to_string_lossy().into_owned();},
+            ActionKind::CycleSound=>{self.inherit=false;self.prefs.sound=(self.prefs.sound+1)%SOUNDS.len();},
             ActionKind::Volume(n)=>{self.inherit=false;self.prefs.volume=(i32::from(self.prefs.volume)+n).clamp(0,100)as u8;},
+            ActionKind::VolumeTrack=>{},
+            ActionKind::SetVolume(v)=>{self.inherit=false;self.prefs.volume=v.min(100);},
+            ActionKind::ChooseWav=>{sound::choose(ctx.tx.clone());},
             ActionKind::SoundInterval=>{self.inherit=false;self.prefs.seconds=match self.prefs.seconds{5=>10,10=>15,15=>30,_=>5};},
             ActionKind::Inherit=>{self.inherit=!self.inherit;if self.inherit{self.prefs=data().defaults;}},
             ActionKind::Preview=>{if has_due(){self.message="Complete or snooze the active reminder first".into();}else{let prefs=if self.inherit{data().defaults}else{self.prefs.clone()};self.message=sound::play(&prefs,false).err().unwrap_or("Preview playing".into());}},
-            ActionKind::Save=>{if self.view==View::Defaults{let prefs=self.prefs.clone();if change(|d|d.defaults=prefs){self.view=View::List;self.message.clear();}else{self.message=error();}}else{self.save();}},
+            ActionKind::Save=>{if self.view==View::Defaults{if self.prefs.sound==6 && self.prefs.wav.is_empty(){self.message="Choose a WAV file first".into();return true;}let prefs=self.prefs.clone();if change(|d|d.defaults=prefs){self.view=View::List;self.message.clear();}else{self.message=error();}}else{self.save();}},
             ActionKind::Delete(id)=>delete(id),
             ActionKind::Done(id)=>done(id),
             ActionKind::Snooze(id,m)=>{if is_due(id){snooze(id,m);}},
@@ -161,7 +175,16 @@ impl Panel for ReminderPanel{
         }
         true
     }
-    fn on_event(&mut self,_:&AppEvent,_:&mut Ctx)->bool{false}
+    fn on_event(&mut self,e:&AppEvent,_:&mut Ctx)->bool{
+        if let AppEvent::ReminderSound(r)=e {
+            match r {
+                Ok(path)=>{self.prefs.sound=6;self.prefs.wav=path.clone();self.inherit=false;self.message="Custom sound imported".into();},
+                Err(e)=>self.message=e.clone(),
+            }
+            return true;
+        }
+        false
+    }
     fn on_char(&mut self,c:char,_:&mut Ctx)->bool{
         let Some(i)=self.focus else{return false;};
         if c=='\r'||c=='\u{1b}'{self.release();}else{self.fields[i].type_char(c);}true

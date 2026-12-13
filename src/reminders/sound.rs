@@ -69,6 +69,48 @@ fn generated(i:usize)->Vec<u8>{
     }
     b
 }
+/// Import a private copy so removing the source file cannot break reminders.
+pub fn choose(tx:crate::events::EventSender) {
+    use std::sync::atomic::{AtomicBool,Ordering};
+    static OPEN:AtomicBool=AtomicBool::new(false);
+    if OPEN.swap(true,Ordering::AcqRel){return;}
+    let result=std::thread::Builder::new().name("reminder-wav".into()).spawn(move||{
+        use windows::Win32::System::Com::{CoInitializeEx,COINIT_APARTMENTTHREADED,CoCreateInstance,CLSCTX_INPROC_SERVER,CoTaskMemFree};
+        use windows::Win32::UI::Shell::{IFileOpenDialog,FileOpenDialog,FOS_FORCEFILESYSTEM,SIGDN_FILESYSPATH};
+        use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+        use windows::core::w;
+        let picked=(||->windows::core::Result<String>{
+            unsafe{
+                CoInitializeEx(None,COINIT_APARTMENTTHREADED).ok()?;
+                let dialog:IFileOpenDialog=CoCreateInstance(&FileOpenDialog,None,CLSCTX_INPROC_SERVER)?;
+                dialog.SetOptions(dialog.GetOptions()?|FOS_FORCEFILESYSTEM)?;
+                dialog.SetTitle(w!("Choose reminder sound"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC{pszName:w!("WAV audio"),pszSpec:w!("*.wav")}])?;
+                dialog.Show(None)?;
+                let path=dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let name=path.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(path.0 as *const _));
+                Ok(name)
+            }
+        })();
+        if let Ok(name)=picked{
+            let imported=(||->Result<String,String>{
+                let bytes=read_wav(PathBuf::from(name))?;
+                if scale(bytes.clone(),100).is_none(){return Err("Use a PCM 16-bit mono or stereo WAV".into());}
+                let dir=crate::config::data_dir().join("reminder-sounds");
+                std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+                let id=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+                let file=dir.join(format!("custom-{id}.wav"));
+                std::fs::write(&file,bytes).map_err(|e|e.to_string())?;
+                Ok(file.to_string_lossy().into_owned())
+            })();
+            tx.send(crate::events::AppEvent::ReminderSound(imported));
+        }
+        OPEN.store(false,Ordering::Release);
+    });
+    if result.is_err(){OPEN.store(false,Ordering::Release);}
+}
+
 pub fn play(p:&SoundPrefs,repeat:bool)->Result<(),String>{
     if p.volume==0{return Ok(());}
     let raw=if p.sound==6{read_wav(PathBuf::from(&p.wav))?}else{
