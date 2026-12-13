@@ -599,7 +599,7 @@ mod tests {
     #[ignore = "reads this PC's devices and switches"]
     fn live_the_bluetooth_page_fills() {
         let (tx, rx) = EventSender::new(windows::Win32::Foundation::HWND::default());
-        let s = Service::start(tx);
+        let s = Service::start(tx, false);
         let t = Instant::now();
         s.act(ControlAction::Detail(Some(DetailKind::Bluetooth)));
         while t.elapsed() < Duration::from_secs(12) {
@@ -623,7 +623,7 @@ mod tests {
     fn live_the_bluetooth_page_opened_again_shows_its_list_at_once() {
         SLOW_LIST_MS.store(1500, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = EventSender::new(windows::Win32::Foundation::HWND::default());
-        let s = Service::start(tx);
+        let s = Service::start(tx, false);
         let next = || loop {
             if let Ok(AppEvent::Controls(c)) = rx.recv_timeout(Duration::from_secs(5)) {
                 return c;
