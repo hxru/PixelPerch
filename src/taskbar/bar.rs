@@ -212,6 +212,8 @@ pub struct Bar {
     pub hits: Vec<(RectF, BarHit)>,
     /// The icons' growth under the pointer.
     pub lens: Lens,
+    pub lens_style: super::lens::Style,
+    pub lens_target: f32,
     /// What was last drawn, to draw again as the icons grow.
     scene: Option<BarScene>,
     /// The strip the dock has along its edge (physical px).
@@ -378,6 +380,8 @@ impl Bar {
             parts: DockParts::default(),
             hits: Vec::new(),
             lens: Lens::default(),
+            lens_style: super::lens::Style::default(),
+            lens_target: 0.0,
             scene: None,
             area,
             appbar: None,
@@ -407,14 +411,14 @@ impl Bar {
     /// change) and puts a drawn dock back in the middle of it.
     pub fn place(&mut self, dev: &RenderDevice) -> Result<()> {
         let s = self.monitor.scale;
-        self.area = geometry::reserve_rect(self.monitor.rect, s, self.thick + rest_swell(), self.gap, self.side);
+        self.area = geometry::reserve_rect(self.monitor.rect, s, self.thick + self.lens_style.rest_swell(), self.gap, self.side);
         // One surface big enough for any size the dock can take.
-        let more = (Lens::full(0.0).swell() * s).ceil();
+        let more = (self.lens_style.rest_swell() * s).ceil();
         let (mw, mh) = if self.side.is_vertical() { (more, 0.0) } else { (0.0, more) };
         self.visual.resize_content(dev, self.area.width() as f32 + mw, self.area.height() as f32 + mh)?;
         if self.dock.is_some() {
             self.lens = Lens::default();
-            let dock = self.dock_for(self.parts.len, rest_swell());
+            let dock = self.dock_for(self.parts.len, self.lens_style.rest_swell());
             self.rest = Some(dock);
             self.jump_to(dock)?;
         }
@@ -626,11 +630,25 @@ impl Bar {
             clock: scene.clock.is_some(),
             desktop: scene.desktop,
         };
-        let swell = rest_swell() + bump(&self.lens);
-        let parts = layout_dock(self.thick + swell, span, vertical, contents, BUTTON_W * self.icons);
+        let swell = self.lens_style.rest_swell() + bump(&self.lens);
+        let button = BUTTON_W * self.icons;
+        let parts = layout_dock(self.thick + swell, span, vertical, contents, button);
+        let parts = if self.lens_style.enabled && self.lens_style.displace {
+            let room = (span - parts.len).max(0.0).min(button * self.lens_style.growth * (self.lens_style.reach + 1.0));
+            let total = if self.full { span.max(parts.len + room) } else { parts.len + room };
+            let target = self.dock_for(total, swell);
+            let origin = if vertical { target.top - self.rect.top } else { target.left - self.rect.left };
+            let origin = origin as f32 / s + self.shoulder() + if self.full {
+                // The head is centred by stretch after magnification.
+                let last = parts.more.or(parts.tasks.last().copied()).unwrap_or(parts.start);
+                let (from, end) = if vertical { (parts.start.y, last.y + last.h) } else { (parts.start.x, last.x + last.w) };
+                ((span - from - end - room) / 2.0).clamp(0.0, (span - parts.len - room).max(0.0))
+            } else { 0.0 };
+            super::layout::magnified(&parts, room, vertical, self.lens, self.lens_style, origin)
+        } else { parts };
         let parts = if self.full { stretch(&parts, span, vertical) } else { parts };
         let dock = self.dock_for(parts.len, swell);
-        let rest = self.dock_for(parts.len, rest_swell());
+        let rest = self.dock_for(parts.len, self.lens_style.rest_swell());
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
         let res = if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
@@ -651,7 +669,7 @@ impl Bar {
         if self.lens.at_rest() {
             return self.settle(dock);
         }
-        let window = self.dock_for(len, rest_swell() + BUMP);
+        let window = self.dock_for(len, self.lens_style.rest_swell() + BUMP);
         self.dock = Some(dock);
         self.shrinking = false;
         if self.rect != window {
@@ -664,10 +682,27 @@ impl Bar {
     }
 
     /// Apply dock-only appearance without changing the shared island theme.
-    pub fn set_appearance(&mut self, theme: &Theme, custom: &crate::config::CustomCfg) -> Result<()> {
+    pub fn set_appearance(&mut self, dev: &RenderDevice, theme: &Theme, custom: &crate::config::CustomCfg) -> Result<()> {
+        let style = super::lens::Style::from_config(custom);
+        if style != self.lens_style {
+            self.lens_style = style;
+            self.lens = Lens::default();
+            self.place(dev)?;
+        }
         self.show_border = custom.show_dock_border();
         self.visual.set_theme(theme)?;
         self.visual.set_background_opacity(custom.background_opacity())
+    }
+
+    /// Ease the pointer's position too, using the existing dock timer.
+    pub fn next_lens(&self, pace: f32) -> Option<Lens> {
+        let mut next = self.lens.step(self.lens_style.pace(pace)).unwrap_or(self.lens);
+        if self.lens_style.enabled && next.on {
+            let d = self.lens_target - next.at;
+            let alpha = (4.0 * super::lens::FRAME_MS as f32 / self.lens_style.duration).clamp(0.08, 1.0);
+            next.at = if d.abs() <= 0.5 { self.lens_target } else { next.at + d * alpha };
+        }
+        (next != self.lens).then_some(next)
     }
 
     /// Paints the last scene again, where everything already is.
@@ -682,7 +717,7 @@ impl Bar {
             w: dock.width() as f32 / s - 2.0 * dx,
             h: dock.height() as f32 / s - 2.0 * dy,
         };
-        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border };
+        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, style: self.lens_style };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
@@ -694,7 +729,7 @@ impl Bar {
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
         // It glides straight to the size its icon is growing to.
-        let full = self.lens.on.then(|| self.thick + rest_swell() + BUMP);
+        let full = self.lens.on.then(|| self.thick + self.lens_style.rest_swell() + BUMP);
         let cell = part.and_then(|hv| self.hits.iter().find(|(_, h)| *h == hv)).map(|(r, hit)| {
             let cell = match full {
                 Some(t) if vertical => RectF { x: 0.0, w: t, ..*r },
@@ -710,7 +745,7 @@ impl Bar {
                     wide_highlight(cell, self.side, two_line_across(self.thick, room))
                 }
                 BarHit::Battery | BarHit::Desktop => wide_highlight(cell, self.side, self.thick - 2.0 * WIDE_INSET),
-                _ => highlight_rect(cell, self.side, if grows { 1.0 + GROWTH } else { 1.0 } * if app { self.icons } else { 1.0 }),
+                _ => highlight_rect(cell, self.side, if grows { 1.0 + self.lens_style.growth } else { 1.0 } * if app { self.icons } else { 1.0 }),
             };
             RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }
         });
@@ -854,13 +889,17 @@ struct Look<'a> {
     /// The icon size chosen (see `icon_scale`).
     icons: f32,
     show_border: bool,
+    style: super::lens::Style,
 }
 
 impl Look<'_> {
     /// How much an icon in `cell` has grown: its size, and the pointer.
     fn zoom(&self, cell: RectF) -> f32 {
         let (centre, len) = if self.side.is_vertical() { (cell.y + cell.h / 2.0, cell.h) } else { (cell.x + cell.w / 2.0, cell.w) };
-        self.icons * self.lens.scale(centre, len)
+        if !self.style.enabled { return self.icons * self.lens.scale(centre, len); }
+        let zoom = self.icons * self.lens.scale_with(centre, BUTTON_W * self.icons, self.style);
+        // Crowded docks may have no spare room; never let app images overlap.
+        zoom.min(((len - 2.0) / ICON).max(self.icons))
     }
 }
 
@@ -1365,7 +1404,7 @@ mod tests {
                 desktop: true,
                 desktop_line: true,
             };
-            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, show_border: true };
+            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, show_border: true, style: super::lens::Style::default() };
             paint(p, &parts, RectF { x: 0.0, y: h - thick, w, h: thick }, &scene, &look);
         });
     }

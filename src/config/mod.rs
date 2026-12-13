@@ -748,11 +748,16 @@ pub struct CustomCfg {
     pub dock_transparent: bool,
     pub dock_opacity: u32,
     pub dock_border: bool,
+    pub magnification: bool,
+    pub magnification_scale: u32,
+    pub magnification_range: u32,
+    pub magnification_ms: u32,
+    pub magnification_displace: bool,
 }
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_opacity: 100, dock_border: true }
+        Self { dock_transparent: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true }
     }
 }
 

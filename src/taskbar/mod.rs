@@ -611,7 +611,7 @@ impl Host {
         for m in mons {
             match Bar::new(&self.dev, &m, &self.cfg, self.side) {
                 Ok(mut b) => {
-                    if let Err(e) = b.set_appearance(&self.theme, &self.custom) {
+                    if let Err(e) = b.set_appearance(&self.dev, &self.theme, &self.custom) {
                         log::debug(&format!("taskbar theme failed: {e}"));
                     }
                     self.bars.push(b);
@@ -724,7 +724,7 @@ impl Host {
     fn set_theme(&mut self, t: &Theme) {
         self.theme = t.clone();
         for b in &mut self.bars {
-            if let Err(e) = b.set_appearance(t, &self.custom) {
+            if let Err(e) = b.set_appearance(&self.dev, t, &self.custom) {
                 log::debug(&format!("taskbar theme failed: {e}"));
             }
         }
@@ -997,6 +997,21 @@ impl Host {
         if b.hiding.place() != Place::Out {
             return;
         }
+        if b.lens_style.enabled {
+            let pending = b.next_lens(self.cfg.speed.pace()).is_some();
+            match at {
+                Some(px) => {
+                    b.lens_target = px as f32 / b.monitor.scale;
+                    if b.lens.at_rest() { b.lens.at = b.lens_target; }
+                    b.lens.on = true;
+                }
+                None => b.lens.on = false,
+            }
+            if !pending && b.next_lens(self.cfg.speed.pace()).is_some() {
+                unsafe { SetTimer(Some(b.hwnd), TIMER_LENS, lens::FRAME_MS, None); }
+            }
+            return;
+        }
         let next = match at {
             Some(px) if self.cfg.zoom => lens::Lens { at: px as f32 / b.monitor.scale, on: true, ..b.lens },
             _ => lens::Lens { on: false, ..b.lens },
@@ -1018,7 +1033,7 @@ impl Host {
 
     fn on_lens_timer(&mut self, i: usize) {
         let out = self.bars[i].hiding.place() == Place::Out;
-        match self.bars[i].lens.step(self.cfg.speed.pace()).filter(|_| out) {
+        match self.bars[i].next_lens(self.cfg.speed.pace()).filter(|_| out) {
             Some(l) => {
                 self.bars[i].lens = l;
                 self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);

@@ -20,15 +20,52 @@ pub struct Lens {
     pub on: bool,
 }
 
+/// Custom settings are kept outside the original lens state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub enabled: bool,
+    pub growth: f32,
+    pub reach: f32,
+    pub duration: f32,
+    pub displace: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self { enabled: false, growth: GROWTH, reach: REACH, duration: 120.0, displace: false }
+    }
+}
+
+impl Style {
+    pub fn from_config(c: &crate::config::CustomCfg) -> Self {
+        if !c.magnification { return Self::default(); }
+        Self { enabled: true, growth: c.magnification_scale.clamp(100, 200) as f32 / 100.0 - 1.0,
+            reach: c.magnification_range.clamp(1, 4) as f32,
+            duration: c.magnification_ms.clamp(50, 500) as f32, displace: c.magnification_displace }
+    }
+
+    pub fn rest_swell(self) -> f32 {
+        if self.enabled { SWELL.max(30.0 * self.growth) } else { SWELL }
+    }
+
+    pub fn pace(self, original: f32) -> f32 {
+        if self.enabled { self.duration / 120.0 } else { original }
+    }
+}
+
 impl Lens {
     /// How large the icon centred at `centre` is, buttons being `cell` long.
     pub fn scale(&self, centre: f32, cell: f32) -> f32 {
-        let d = ((centre - self.at) / cell).abs() / REACH;
+        self.scale_with(centre, cell, Style::default())
+    }
+
+    pub fn scale_with(&self, centre: f32, cell: f32, style: Style) -> f32 {
+        let d = ((centre - self.at) / cell.max(1.0)).abs() / style.reach;
         if d >= 1.0 || self.strength <= 0.0 {
             return 1.0;
         }
         let near = (d * std::f32::consts::FRAC_PI_2).cos();
-        1.0 + GROWTH * self.eased() * near * near
+        1.0 + style.growth * self.eased() * near * near
     }
 
     /// Starts and ends gently.
@@ -73,6 +110,17 @@ mod tests {
         assert!(near > next && next > 1.0);
         assert_eq!(l.scale(200.0, 36.0), 1.0);
         assert_eq!(Lens { strength: 0.0, ..l }.scale(100.0, 36.0), 1.0);
+    }
+
+    #[test]
+    fn custom_scale_reach_and_duration_are_independent_of_original() {
+        let style = Style::from_config(&crate::config::CustomCfg { magnification: true, magnification_range: 3, ..Default::default() });
+        let l = Lens::full(0.0);
+        assert!((l.scale_with(0.0, 36.0, style) - 1.7).abs() < 1e-5);
+        assert!(l.scale_with(72.0, 36.0, style) > 1.0);
+        assert_eq!(l.scale_with(108.0, 36.0, style), 1.0);
+        assert!(style.pace(1.0) > 1.0);
+        assert_eq!(Style::from_config(&Default::default()), Style::default());
     }
 
     #[test]

@@ -162,6 +162,37 @@ pub fn stretch(parts: &DockParts, span: f32, vertical: bool) -> DockParts {
     }
 }
 
+/// Reserve a fixed strip of extra room; distribute it among the growing
+/// app cells without moving the tray or changing the window's length.
+pub fn magnified(parts: &DockParts, room: f32, vertical: bool, lens: super::lens::Lens, style: super::lens::Style, origin: f32) -> DockParts {
+    if room <= 0.0 { return parts.clone(); }
+    let along = |r: RectF| if vertical { (r.y, r.h) } else { (r.x, r.w) };
+    let resize = |r: RectF, by: f32, extra: f32| {
+        if vertical { RectF { y: r.y + by, h: r.h + extra, ..r } }
+        else { RectF { x: r.x + by, w: r.w + extra, ..r } }
+    };
+    let cells: Vec<RectF> = std::iter::once(parts.start).chain(parts.search).chain(parts.tasks.iter().copied()).collect();
+    let desired: Vec<f32> = cells.iter().map(|r| {
+        let (at, len) = along(*r);
+        len * (lens.scale_with(origin + at + room / 2.0 + len / 2.0, len, style) - 1.0)
+    }).collect();
+    let total: f32 = desired.iter().sum();
+    let factor = if total > room { room / total } else { 1.0 };
+    let mut shift = (room - total * factor) / 2.0;
+    let mut expanded = cells.into_iter().zip(desired).map(|(r, extra)| {
+        let extra = extra * factor;
+        let next = resize(r, shift, extra);
+        shift += extra;
+        next
+    });
+    let mut out = if vertical { parts.moved(0.0, room) } else { parts.moved(room, 0.0) };
+    out.len += room;
+    out.start = expanded.next().unwrap_or(parts.start);
+    out.search = parts.search.and_then(|_| expanded.next());
+    out.tasks = expanded.collect();
+    out
+}
+
 impl DockParts {
     /// The same parts with every cell moved by (`dx`, `dy`): from the dock's
     /// corner to its place in a larger window.
@@ -193,6 +224,27 @@ mod tests {
 
     /// Just the battery and the clock.
     const ENDS: Contents = Contents { search: false, tasks: 0, tray: 0, chevron: false, mic: false, lang: false, net: false, quick: false, battery: true, clock: true, desktop: false };
+
+    #[test]
+    fn magnification_allocates_room_without_overlapping_cells() {
+        let style = super::super::lens::Style { enabled: true, growth: 0.7, reach: 2.0, displace: true, ..Default::default() };
+        for vertical in [false, true] {
+            let base = layout_dock(70.0, 1000.0, vertical, Contents { tasks: 5, clock: true, ..Default::default() }, BUTTON_W);
+            let rest = magnified(&base, 80.0, vertical, super::super::lens::Lens::default(), style, 0.0);
+            let grown = magnified(&base, 80.0, vertical, super::super::lens::Lens::full(130.0), style, 0.0);
+            let bounds = |r: RectF| if vertical { (r.y, r.y + r.h) } else { (r.x, r.x + r.w) };
+            assert_eq!(rest.len, grown.len);
+            assert_eq!(rest.clock, grown.clock);
+            assert_ne!(rest.tasks, grown.tasks);
+            let mut end = bounds(grown.start).1;
+            for cell in &grown.tasks {
+                let (a, b) = bounds(*cell);
+                assert!(a + 0.001 >= end);
+                end = b;
+            }
+            assert!(end <= bounds(grown.divider).0 + 0.001);
+        }
+    }
 
     #[test]
     fn the_show_desktop_strip_ends_the_dock() {
