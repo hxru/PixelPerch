@@ -24,14 +24,40 @@ pub struct Display {
     wmi: Option<IWbemServices>,
     secondary: bool,
     cache: HashMap<MonitorKey, CachedBrightness>,
+    target: Option<(HMONITOR, String)>,
+    ddc: Vec<Ddc>,
+    opened: Option<std::time::Instant>,
 }
 
 impl Display {
     pub fn new() -> Display {
-        Display { wmi: connect().ok(), secondary: false, cache: HashMap::new() }
+        Display { wmi: connect().ok(), secondary: false, cache: HashMap::new(), target: None, ddc: Vec::new(), opened: None }
     }
 
-    pub fn set_target(&mut self, secondary: bool) { self.secondary = secondary; }
+    pub fn set_target(&mut self, secondary: bool) {
+        if self.secondary != secondary {
+            self.secondary = secondary;
+            self.target = None;
+            self.ddc.clear();
+            self.cache.clear();
+            self.opened = None;
+        }
+    }
+
+    // Retain physical handles across slider writes, as upstream does.
+    // Recheck the logical display identity to avoid cross-screen writes.
+    fn refresh_handles(&mut self, force: bool) {
+        let target = selected_monitor(self.secondary);
+        let changed = self.target != target;
+        if changed { self.cache.clear(); }
+        let retry = self.ddc.is_empty() && self.opened.is_none_or(|t| t.elapsed().as_secs() >= 5);
+        if changed || force || retry {
+            self.ddc.clear();
+            self.target = target;
+            self.opened = Some(std::time::Instant::now());
+            self.ddc = self.target.as_ref().and_then(|(h, id)| open_ddc(*h, id.clone())).into_iter().collect();
+        }
+    }
 
     // WMI's first active panel is not safely attributable with multiple
     // displays. Never use it as a fallback to an unrelated screen.
@@ -41,7 +67,12 @@ impl Display {
 
     /// Current brightness of the selected monitor only.
     pub fn brightness(&mut self) -> Option<f32> {
-        if let Some(v) = ddc_monitors(self.secondary).into_iter().find_map(|m| m.get(&mut self.cache)) { return Some(v); }
+        self.refresh_handles(false);
+        if let Some(v) = self.ddc.iter().find_map(|m| m.get(&mut self.cache)) { return Some(v); }
+        if !self.ddc.is_empty() && self.opened.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+            self.refresh_handles(true);
+            if let Some(v) = self.ddc.iter().find_map(|m| m.get(&mut self.cache)) { return Some(v); }
+        }
         if let Some(v) = self.wmi.as_ref().filter(|_| self.wmi_allowed()).and_then(|s| wmi_brightness(s).ok()) {
             return Some(v as f32 / 100.0);
         }
@@ -50,9 +81,13 @@ impl Display {
 
     pub fn set_brightness(&mut self, v: f32) -> bool {
         let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
-        // Reopen the selected DDC/CI handles on a transient error. No cross-screen fallback.
+        self.refresh_handles(false);
+        let original = self.target.clone();
+        // Reconnect on failure; never redirect a queued write to a different screen.
         for attempt in 0..3 {
-            if ddc_monitors(self.secondary).into_iter().any(|m| m.set(&mut self.cache, v.clamp(0.0, 1.0), attempt > 0)) { return true; }
+            if attempt > 0 { self.refresh_handles(true); }
+            if self.target != original { return false; }
+            if self.ddc.iter().any(|m| m.set(&mut self.cache, v.clamp(0.0, 1.0), attempt > 0)) { return true; }
             if self.wmi_allowed() && self.wmi.as_ref().is_some_and(|s| wmi_set(s, pct).is_ok()) { return true; }
             if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(150)); }
         }
@@ -196,7 +231,7 @@ impl Ddc {
         self.0.iter().enumerate().find_map(|(i, m)| {
             let key = self.key(i, m);
             let old = cache.get(&key).copied();
-            let method = old.map_or(Method::Vcp, |c| c.method);
+            let method = old.map_or(Method::Standard, |c| c.method);
             let h = m.hPhysicalMonitor;
             if let Some(range) = method.read(h) {
                 cache.insert(key, CachedBrightness { method, range, misses: 0 });
@@ -224,7 +259,7 @@ impl Ddc {
             let h = m.hPhysicalMonitor;
             let key = self.key(i, m);
             let old = cache.get(&key).copied();
-            let preferred = old.map_or(Method::Vcp, |c| c.method);
+            let preferred = old.map_or(Method::Standard, |c| c.method);
             for method in [preferred, preferred.other()] {
                 if method != preferred && old.is_some() && !allow_fallback { break; }
                 // Use the previously confirmed range; no compulsory read
@@ -282,7 +317,7 @@ impl Drop for Ddc {
     }
 }
 
-fn ddc_monitors(secondary: bool) -> Vec<Ddc> {
+fn selected_monitor(secondary: bool) -> Option<(HMONITOR, String)> {
     unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
         let list = unsafe { &mut *(out.0 as *mut Vec<HMONITOR>) };
         list.push(h);
@@ -295,13 +330,16 @@ fn ddc_monitors(secondary: bool) -> Vec<Ddc> {
     let mut selected: Vec<_> = mons.into_iter().filter_map(|h| crate::monitors::info_for(h).map(|m| (h, m)))
         .filter(|(_, m)| m.primary != secondary).collect();
     selected.sort_by(|a, b| a.1.id.cmp(&b.1.id));
-    selected.into_iter().take(1)
-        .filter_map(|(h, info)| unsafe {
-            let mut n = 0u32;
-            GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).ok()?;
-            let mut list = vec![PHYSICAL_MONITOR::default(); n as usize];
-            GetPhysicalMonitorsFromHMONITOR(h, &mut list).ok()?;
-            Some(Ddc(list, info.id))
-        })
-        .collect()
+    selected.into_iter().next().map(|(h, info)| (h, info.id))
+}
+
+fn open_ddc(h: HMONITOR, id: String) -> Option<Ddc> {
+    unsafe {
+        let mut n = 0u32;
+        GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).ok()?;
+        if n == 0 { return None; }
+        let mut list = vec![PHYSICAL_MONITOR::default(); n as usize];
+        GetPhysicalMonitorsFromHMONITOR(h, &mut list).ok()?;
+        Some(Ddc(list, id))
+    }
 }

@@ -78,6 +78,7 @@ pub struct ControlsState {
     pub wifi: Option<bool>,
     pub wifi_name: Option<String>,
     pub bluetooth: Option<bool>,
+    pub bt_connected: Option<(String, Option<u8>)>,
     pub airplane: Option<bool>,
     pub energy_saver: Option<bool>,
     pub live_captions: bool,
@@ -205,13 +206,51 @@ struct Devices {
     list_slow: bool,
     /// Why the open page's list couldn't be read (e.g. location is off).
     list_error: Option<String>,
+    /// The connected device's battery as last found (its address, the
+    /// battery), filled in by a thread of its own, and when it was asked.
+    bt_battery: Arc<std::sync::Mutex<Option<(String, Option<u8>)>>>,
+    bt_asked: Option<(String, Instant)>,
+    /// A battery search is on its way: no second one on top of it.
+    bt_busy: Arc<std::sync::atomic::AtomicBool>,
+
     /// Pages whose list Windows has given once: opened again, it shows at
     /// once while Windows is asked again (after Bluetooth is turned on that
     /// takes up to half a minute).
     known: Vec<DetailKind>,
 }
 
+/// A battery search's answer: a search that found nothing keeps the last
+/// good reading of the same device, rather than making it blink away.
+fn battery_after(last: Option<(String, Option<u8>)>, address: String, found: Option<u8>) -> Option<(String, Option<u8>)> {
+    let kept = last.filter(|(a, _)| *a == address).and_then(|(_, p)| p);
+    Some((address, found.or(kept)))
+}
+
+/// How often a connected device's battery is asked again.
+const BT_BATTERY_SECS: u64 = 60;
+
 impl Devices {
+    /// The connected Bluetooth device and its battery when known. The
+    /// battery is asked on another thread when the device changes, and
+    /// again each minute.
+    fn connected_device(&mut self) -> Option<(String, Option<u8>)> {
+        let (address, name) = bluetooth::connected()?;
+        let stale = self.bt_asked.as_ref().is_none_or(|(a, at)| *a != address || at.elapsed().as_secs() >= BT_BATTERY_SECS);
+        if stale && !self.bt_busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.bt_asked = Some((address.clone(), Instant::now()));
+            let (slot, busy, asked) = (self.bt_battery.clone(), self.bt_busy.clone(), address.clone());
+            crate::net::spawn("controls-battery", move || {
+                let pct = bluetooth::battery_of(&asked);
+                if let Ok(mut s) = slot.lock() {
+                    *s = battery_after(s.take(), asked, pct);
+                }
+                busy.store(false, std::sync::atomic::Ordering::Release);
+            });
+        }
+        let battery = self.bt_battery.lock().ok().and_then(|s| s.as_ref().filter(|(a, _)| *a == address).and_then(|(_, p)| *p));
+        Some((name, battery))
+    }
+
     fn wifi(&mut self) -> Option<&Arc<Wifi>> {
         if self.wifi.is_none() {
             self.wifi = Wifi::open().map(Arc::new);
@@ -352,6 +391,9 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>, secondary: bool) {
         list_ready: false,
         list_slow: false,
         list_error: None,
+        bt_battery: Arc::new(std::sync::Mutex::new(None)),
+        bt_asked: None,
+        bt_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         known: Vec::new(),
     };
     d.display.set_target(secondary);
@@ -530,6 +572,7 @@ fn read(d: &mut Devices, answered: u64, error: Option<String>) -> ControlsState 
         wifi,
         wifi_name: wifi.filter(|on| *on).and_then(|_| network::wifi_name()),
         bluetooth,
+        bt_connected: bluetooth.filter(|on| *on).and_then(|_| d.connected_device()),
         airplane: radios::airplane(),
         energy_saver: system::energy_saver(),
         live_captions: system::live_captions(&mut d.procs),

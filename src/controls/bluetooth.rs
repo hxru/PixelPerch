@@ -126,6 +126,51 @@ fn paired() -> Vec<(String, String, bool)> {
     out
 }
 
+/// The connected paired device the tile names (address, name), from
+/// Windows' record: it answers at once.
+pub fn connected() -> Option<(String, String)> {
+    pick_connected(&devices()).map(|d| (d.address.clone(), d.name.clone()))
+}
+
+/// Headphones or a speaker before a mouse or keyboard: theirs is the
+/// battery worth showing.
+pub fn pick_connected(list: &[BtDevice]) -> Option<&BtDevice> {
+    let on = || list.iter().filter(|d| d.connected);
+    on().find(|d| d.audio).or_else(|| on().next())
+}
+
+/// Windows' device property for the battery a hands-free device reports.
+const BATTERY_KEY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+
+/// The battery a connected device reports to Windows (earbuds and headsets
+/// often do, through hands-free); None when it doesn't. A device search:
+/// slow, so not on the controls' own thread.
+pub fn battery_of(address: &str) -> Option<u8> {
+    let props = windows::Foundation::Collections::IIterable::<HSTRING>::from(vec![HSTRING::from(BATTERY_KEY)]);
+    let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+        &HSTRING::from("System.Devices.DeviceInstanceId:~<\"BTH\""),
+        &props,
+        DeviceInformationKind::Device,
+    )
+    .and_then(|op| op.join())
+    .ok()?;
+    found.into_iter().filter(|d| d.Id().is_ok_and(|id| address_in_path(address, &id.to_string_lossy()))).find_map(|d| {
+        let v = d.Properties().ok()?.Lookup(&HSTRING::from(BATTERY_KEY)).ok()?;
+        let n = windows::core::Interface::cast::<windows::Foundation::IPropertyValue>(&v).ok()?.GetUInt8().ok()?;
+        (n <= 100).then_some(n)
+    })
+}
+
+/// What the Bluetooth tile says: the connected device and its battery, or
+/// just "Bluetooth".
+pub fn tile_label(on: Option<bool>, device: Option<&(String, Option<u8>)>, plain: &str) -> String {
+    match device.filter(|_| on == Some(true)) {
+        Some((name, Some(pct))) if !name.is_empty() => format!("{name} \u{00B7} {pct}%"),
+        Some((name, None)) if !name.is_empty() => name.clone(),
+        _ => plain.to_string(),
+    }
+}
+
 /// Paired classic Bluetooth devices, connected first.
 pub fn devices() -> Vec<BtDevice> {
     let filters = audio_filters();

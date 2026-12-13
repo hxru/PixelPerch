@@ -52,6 +52,7 @@ pub enum CtlAction {
     PickOutput(usize),
     ShowMonitors,
     PickMonitor(bool),
+    DisplaySettings,
     /// Opens or closes the list of apps with their own levels.
     ShowApps,
     /// The tile's switch.
@@ -123,12 +124,15 @@ fn bt_rows(st: &ControlsState, pending: Option<&str>) -> Vec<DetailRow> {
         .iter()
         .enumerate()
         .map(|(i, d)| {
+            let battery = st.bt_connected.as_ref().filter(|(name, _)| d.connected && *name == d.name).and_then(|(_, pct)| *pct);
             let sub = if pending == Some(d.address.as_str()) {
-                tr("Working on it…")
+                tr("Working on it…").to_string()
+            } else if let Some(pct) = battery {
+                format!("{} · {pct}%", tr("Connected"))
             } else if d.connected {
-                tr("Connected")
+                tr("Connected").to_string()
             } else {
-                tr("Paired")
+                tr("Paired").to_string()
             };
             let glyph = if d.audio { '\u{E7F6}' } else { '\u{E702}' };
             let (control, action) = if d.audio {
@@ -355,7 +359,7 @@ pub fn tiles(st: &ControlsState) -> Vec<TileSpec> {
     };
     vec![
         t(TileId::Wifi, '\u{E701}', wifi_label, switch(st.wifi), TileKind::Split),
-        t(TileId::Bluetooth, '\u{E702}', tr("Bluetooth"), switch(st.bluetooth), TileKind::Split),
+        t(TileId::Bluetooth, '\u{E702}', &super::bluetooth::tile_label(st.bluetooth, st.bt_connected.as_ref(), tr("Bluetooth")), switch(st.bluetooth), TileKind::Split),
         t(TileId::Airplane, '\u{E709}', tr("Airplane mode"), switch(st.airplane), TileKind::Switch),
         t(TileId::Accessibility, '\u{E776}', tr("Accessibility"), TileState::Off, TileKind::Open(true)),
         t(TileId::EnergySaver, '\u{EC0A}', tr("Energy saver"), switch(st.energy_saver), TileKind::Switch),
@@ -509,8 +513,8 @@ impl ControlsPanel {
         };
         self.dragging = (!done).then_some((s, f));
         let now = tick_ms();
-        // Hardware monitor commands are comparatively slow. Only commit a brightness drag on release.
-        if (s != Slider::Brightness || done) && should_send(self.last_send, now, done) {
+        // Coalesced, rate-limited live writes, plus the final release value.
+        if should_send(self.last_send, now, done) {
             self.act(action);
             self.last_send = if done { None } else { Some(now) };
         }
@@ -578,13 +582,17 @@ impl ControlsPanel {
             let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
             p.text(tr("Not adjustable on this screen"), bar, &t);
         }
-        let chip = RectF { x: r.x + 10.0, y: bar.y + bar.h + 7.0, w: r.w - 20.0, h: 22.0 };
+        let chip = RectF { x: r.x + 10.0, y: bar.y + bar.h + 7.0, w: r.w - 48.0, h: 22.0 };
         p.round_rect(chip, 11.0, fade(theme.text, 0x10));
         p.icon('\u{E7F4}', RectF { w: 26.0, ..chip }, 11.0, theme.subtext);
         let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
         p.text(if self.brightness_secondary { "Secondary monitor" } else { "Main monitor" }, RectF { x: chip.x + 26.0, w: chip.w - 50.0, ..chip }, &t);
         p.icon(GLYPH_CHEVRON, RectF { x: chip.x + chip.w - 24.0, w: 20.0, ..chip }, 9.0, theme.subtext);
         hits.push(HitRegion { rect: chip, action: Action::Ctl(CtlAction::ShowMonitors), drag: false });
+        let gear = RectF { x: r.x + r.w - 32.0, w: 22.0, ..chip };
+        p.round_rect(gear, 11.0, fade(theme.text, 0x10));
+        p.icon('\u{E713}', gear, 12.0, theme.subtext);
+        hits.push(HitRegion { rect: gear, action: Action::Ctl(CtlAction::DisplaySettings), drag: false });
     }
 
     fn draw_monitors(&self, p: &mut Painter, r: RectF, hits: &mut Vec<HitRegion>) {
@@ -1059,6 +1067,7 @@ impl Panel for ControlsPanel {
                 self.monitors_open = !self.monitors_open;
                 true
             }
+            CtlAction::DisplaySettings => { self.act(ControlAction::Open("ms-settings:display")); false }
             CtlAction::PickMonitor(secondary) => {
                 self.monitors_open = false;
                 if let Err(e) = crate::settings::edit::save_key("custom", "brightness_secondary", if *secondary { "true" } else { "false" }) {
