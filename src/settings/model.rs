@@ -559,7 +559,6 @@ fn custom_page() -> Page {
             row("Live Lyrics Island", "Show synced lyrics in the closed pill", toggle("custom", "live_lyrics", |c| c.custom.live_lyrics)).apart(),
             row("Maximum lyrics width", "", slider("custom", "lyrics_max_width", 220.0, 500.0, 10.0, " DIP", |c| c.custom.lyrics_max_width.clamp(220, 500) as f32)),
             row("Lyrics animation", "", Control::Choice { table: "custom", key: "lyrics_animation", options: &[("fade", "Fade"), ("slide", "Slide"), ("none", "None")], get: |c| c.custom.lyrics_animation.name() }),
-            row("Adjust secondary monitor", "OFF: main display · ON: secondary display", toggle("custom", "brightness_secondary", |c| c.custom.brightness_secondary)).apart(),
             row("Update Protection", "", Control::Updates).apart(),
             row("Custom by hxru", "", Control::CustomCredits),
         ],

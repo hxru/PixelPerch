@@ -47,8 +47,13 @@ impl Display {
 
     pub fn set_brightness(&self, v: f32) -> bool {
         let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
-        if ddc_monitors(self.secondary).into_iter().any(|m| m.set(v.clamp(0.0, 1.0))) { return true; }
-        self.wmi_allowed() && self.wmi.as_ref().is_some_and(|s| wmi_set(s, pct).is_ok())
+        // Reopen the selected DDC/CI handles on a transient error. No cross-screen fallback.
+        for attempt in 0..3 {
+            if ddc_monitors(self.secondary).into_iter().any(|m| m.set(v.clamp(0.0, 1.0))) { return true; }
+            if self.wmi_allowed() && self.wmi.as_ref().is_some_and(|s| wmi_set(s, pct).is_ok()) { return true; }
+            if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(150)); }
+        }
+        false
     }
 }
 
@@ -111,7 +116,7 @@ impl Ddc {
         self.0.iter().find_map(|m| {
             let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
             let ok = unsafe { GetMonitorBrightness(m.hPhysicalMonitor, &mut min, &mut cur, &mut max) } != 0;
-            (ok && max > min).then(|| (cur - min) as f32 / (max - min) as f32)
+            (ok && max > min).then(|| (cur.clamp(min, max) - min) as f32 / (max - min) as f32)
         })
     }
 

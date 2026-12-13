@@ -117,7 +117,12 @@ pub fn coalesce(actions: Vec<ControlAction>) -> Vec<ControlAction> {
         );
         if let A::AppVolume(key, _) = &a {
             out.retain(|b| !matches!(b, A::AppVolume(k, _) if k == key));
-        } else if matches!(a, A::Volume(_) | A::Brightness(_)) {
+        } else if matches!(a, A::Brightness(_)) {
+            // Never coalesce a value across a monitor-selection boundary.
+            let start = out.iter().rposition(|b| matches!(b, A::BrightnessTarget(_))).map_or(0, |i| i + 1);
+            let mut i = start;
+            while i < out.len() { if same(&out[i]) { out.remove(i); } else { i += 1; } }
+        } else if matches!(a, A::Volume(_)) {
             out.retain(|b| !same(b));
         } else if switch && out.last().is_some_and(same) {
             // Only neighbours: Wi-Fi before airplane mode isn't Wi-Fi after it.
@@ -407,6 +412,7 @@ fn apply(d: &mut Devices, a: &ControlAction) -> Result<(), String> {
                 d.brightness = Some(*v);
                 Ok(())
             } else {
+                d.brightness = d.display.brightness();
                 Err(k!("Brightness can't be changed on this screen").into())
             }
         }
@@ -655,6 +661,13 @@ mod tests {
             ControlAction::Brightness(0.9),
         ]);
         assert_eq!(got, [ControlAction::MicMute(true), ControlAction::Volume(0.4), ControlAction::Brightness(0.9)]);
+    }
+
+    #[test]
+    fn brightness_values_stay_with_their_selected_monitor() {
+        use ControlAction as A;
+        let got = coalesce(vec![A::Brightness(0.2), A::BrightnessTarget(true), A::Brightness(0.5), A::Brightness(0.7)]);
+        assert_eq!(got, [A::Brightness(0.2), A::BrightnessTarget(true), A::Brightness(0.7)]);
     }
 
     #[test]

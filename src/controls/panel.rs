@@ -50,6 +50,8 @@ pub enum CtlAction {
     SpeakerMute,
     ShowOutputs,
     PickOutput(usize),
+    ShowMonitors,
+    PickMonitor(bool),
     /// Opens or closes the list of apps with their own levels.
     ShowApps,
     /// The tile's switch.
@@ -57,7 +59,6 @@ pub enum CtlAction {
     /// The tile's › part, or a tile that opens something.
     More(TileId),
     Page(usize),
-    Settings,
     /// Back from an in-island page to the tiles.
     Back,
     Rescan,
@@ -303,7 +304,6 @@ const GLYPH_CHEVRON: char = '\u{E76C}';
 const GLYPH_BACK: char = '\u{E72B}';
 const GLYPH_APPS: char = '\u{E71D}';
 const GLYPH_CHECK: char = '\u{E73E}';
-const GLYPH_GEAR: char = '\u{E713}';
 const GLYPH_REFRESH: char = '\u{E72C}';
 const GLYPH_BATTERY_FULL: char = '\u{E83F}';
 const GLYPH_BATTERY_0: u32 = 0xE850;
@@ -453,6 +453,7 @@ pub struct ControlsPanel {
     dragging: Option<(Slider, f32)>,
     last_send: Option<u64>,
     outputs_open: bool,
+    monitors_open: bool,
     apps_open: bool,
     page: usize,
     detail: Option<DetailKind>,
@@ -470,6 +471,7 @@ impl ControlsPanel {
             dragging: None,
             last_send: None,
             outputs_open: false,
+            monitors_open: false,
             apps_open: false,
             page: 0,
             detail: None,
@@ -507,7 +509,8 @@ impl ControlsPanel {
         };
         self.dragging = (!done).then_some((s, f));
         let now = tick_ms();
-        if should_send(self.last_send, now, done) {
+        // Hardware monitor commands are comparatively slow. Only commit a brightness drag on release.
+        if (s != Slider::Brightness || done) && should_send(self.last_send, now, done) {
             self.act(action);
             self.last_send = if done { None } else { Some(now) };
         }
@@ -530,7 +533,7 @@ impl ControlsPanel {
         card(p, r);
         let (level, muted) = st.volume.unwrap_or((0.0, false));
         let has = st.volume.is_some();
-        let btn = RectF { x: r.x + 10.0, y: r.y + 10.0, w: 28.0, h: 28.0 };
+        let btn = RectF { x: r.x + 10.0, y: r.y + 6.0, w: 24.0, h: 24.0 };
         let (bg, fg) = if muted { (fade(DANGER, 0x38), DANGER) } else { (fade(theme.text, 0x18), theme.text) };
         p.round_rect(btn, 14.0, bg);
         p.icon(volume_glyph(level, muted), btn, 13.0, fg);
@@ -538,9 +541,9 @@ impl ControlsPanel {
             hits.push(HitRegion { rect: btn, action: Action::Ctl(CtlAction::SpeakerMute), drag: false });
         }
         heading(p, r, btn, tr("Volume"), has.then(|| percent(level)).as_deref());
-        let bar = RectF { x: r.x + 14.0, y: btn.y + btn.h + 6.0, w: r.w - 28.0, h: 16.0 };
+        let bar = RectF { x: r.x + 14.0, y: btn.y + btn.h + 3.0, w: r.w - 28.0, h: 12.0 };
         draw_slider(p, bar, level, has && !muted, Slider::Volume, has, hits);
-        let chip = RectF { x: r.x + 10.0, y: bar.y + bar.h + 6.0, w: r.w - 20.0 - APPS_BTN - 6.0, h: 24.0 };
+        let chip = RectF { x: r.x + 10.0, y: bar.y + bar.h + 7.0, w: r.w - 20.0 - APPS_BTN - 6.0, h: 22.0 };
         if chip.y + chip.h > r.y + r.h {
             return;
         }
@@ -564,17 +567,44 @@ impl ControlsPanel {
         card(p, r);
         let has = st.brightness.is_some();
         let level = st.brightness.unwrap_or(0.0);
-        let ico = RectF { x: r.x + 10.0, y: r.y + 10.0, w: 28.0, h: 28.0 };
-        p.round_rect(ico, 14.0, fade(theme.text, 0x18));
+        let ico = RectF { x: r.x + 10.0, y: r.y + 6.0, w: 24.0, h: 24.0 };
+        p.round_rect(ico, 12.0, fade(theme.text, 0x18));
         p.icon(GLYPH_SUN, ico, 13.0, if has { theme.text } else { theme.subtext });
-        let label = format!("{} · {}", tr("Brightness"), if self.brightness_secondary { "2" } else { "1" });
-        heading(p, r, ico, &label, has.then(|| percent(level)).as_deref());
-        let bar = RectF { x: r.x + 14.0, y: ico.y + ico.h + 6.0, w: r.w - 28.0, h: 16.0 };
+        heading(p, r, ico, tr("Brightness"), has.then(|| percent(level)).as_deref());
+        let bar = RectF { x: r.x + 14.0, y: ico.y + ico.h + 3.0, w: r.w - 28.0, h: 12.0 };
         if has {
             draw_slider(p, bar, level, true, Slider::Brightness, true, hits);
         } else {
             let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
             p.text(tr("Not adjustable on this screen"), bar, &t);
+        }
+        let chip = RectF { x: r.x + 10.0, y: bar.y + bar.h + 7.0, w: r.w - 20.0, h: 22.0 };
+        p.round_rect(chip, 11.0, fade(theme.text, 0x10));
+        p.icon('\u{E7F4}', RectF { w: 26.0, ..chip }, 11.0, theme.subtext);
+        let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
+        p.text(if self.brightness_secondary { "Secondary monitor" } else { "Main monitor" }, RectF { x: chip.x + 26.0, w: chip.w - 50.0, ..chip }, &t);
+        p.icon(GLYPH_CHEVRON, RectF { x: chip.x + chip.w - 24.0, w: 20.0, ..chip }, 9.0, theme.subtext);
+        hits.push(HitRegion { rect: chip, action: Action::Ctl(CtlAction::ShowMonitors), drag: false });
+    }
+
+    fn draw_monitors(&self, p: &mut Painter, r: RectF, hits: &mut Vec<HitRegion>) {
+        let theme = p.theme.clone();
+        card(p, r);
+        let head = RectF { x: r.x + 8.0, y: r.y + 6.0, w: r.w - 16.0, h: 26.0 };
+        p.icon(GLYPH_BACK, RectF { w: 24.0, ..head }, 11.0, theme.text);
+        let t = TextStyle { size: 12.5, weight: 700, color: theme.text, ..TextStyle::default() };
+        p.text("Brightness monitor", RectF { x: head.x + 28.0, w: head.w - 28.0, ..head }, &t);
+        hits.push(HitRegion { rect: head, action: Action::Ctl(CtlAction::ShowMonitors), drag: false });
+        let multiple = crate::monitors::enumerate().len() > 1;
+        for (i, secondary) in [false, true].into_iter().enumerate() {
+            if secondary && !multiple { continue; }
+            let row = RectF { x: r.x + 6.0, y: head.y + head.h + 4.0 + i as f32 * ROW_H, w: r.w - 12.0, h: ROW_H };
+            if secondary == self.brightness_secondary {
+                p.round_rect(row, 10.0, fade(theme.accent, 0x30));
+                p.icon(GLYPH_CHECK, RectF { x: row.x + row.w - 25.0, w: 22.0, ..row }, 12.0, theme.text);
+            }
+            p.text(if secondary { "Secondary monitor" } else { "Main monitor" }, RectF { x: row.x + 10.0, w: row.w - 38.0, ..row }, &t);
+            hits.push(HitRegion { rect: row, action: Action::Ctl(CtlAction::PickMonitor(secondary)), drag: false });
         }
     }
 
@@ -632,7 +662,7 @@ impl ControlsPanel {
         }
     }
 
-    fn draw_footer(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
+    fn draw_footer(&self, p: &mut Painter, r: RectF, st: &ControlsState, _hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
         let mut x = r.x + 4.0;
         if let Some((pct, charging)) = st.battery {
@@ -643,11 +673,9 @@ impl ControlsPanel {
         }
         if let Some(e) = &st.error {
             let t = TextStyle { size: 11.0, color: DANGER, ..TextStyle::default() };
-            p.text(tr(e), RectF { x, w: r.x + r.w - x - 30.0, ..r }, &t);
+            p.text(tr(e), RectF { x, w: r.x + r.w - x, ..r }, &t);
         }
-        let gear = RectF { x: r.x + r.w - 26.0, w: 26.0, ..r };
-        p.icon(GLYPH_GEAR, gear, 13.0, theme.subtext);
-        hits.push(HitRegion { rect: gear, action: Action::Ctl(CtlAction::Settings), drag: false });
+
     }
 
     fn open_detail(&mut self, kind: DetailKind) -> bool {
@@ -980,6 +1008,7 @@ impl Panel for ControlsPanel {
         self.dragging = None;
         self.last_send = None;
         self.outputs_open = false;
+        self.monitors_open = false;
         self.apps_open = false;
         self.detail = None;
         self.pending = None;
@@ -1000,8 +1029,10 @@ impl Panel for ControlsPanel {
             self.draw_apps(p, left, &st, hits);
         } else if self.outputs_open {
             self.draw_outputs(p, left, &st, hits);
+        } else if self.monitors_open {
+            self.draw_monitors(p, left, hits);
         } else {
-            let vol_h = (left.h * 0.6).floor();
+            let vol_h = ((left.h - GAP) / 2.0).floor();
             self.draw_volume(p, RectF { h: vol_h, ..left }, &st, hits);
             self.draw_brightness(p, RectF { y: left.y + vol_h + GAP, h: left.h - vol_h - GAP, ..left }, &st, hits);
         }
@@ -1024,6 +1055,22 @@ impl Panel for ControlsPanel {
                 true
             }
             CtlAction::PickOutput(i) => self.pick_output(*i),
+            CtlAction::ShowMonitors => {
+                self.monitors_open = !self.monitors_open;
+                true
+            }
+            CtlAction::PickMonitor(secondary) => {
+                self.monitors_open = false;
+                if let Err(e) = crate::settings::edit::save_key("custom", "brightness_secondary", if *secondary { "true" } else { "false" }) {
+                    if let Some(st) = &mut self.state { st.error = Some(e); }
+                    return true;
+                }
+                self.brightness_secondary = *secondary;
+                self.dragging = None;
+                if let Some(st) = &mut self.state { st.brightness = None; st.error = None; }
+                self.act(ControlAction::BrightnessTarget(*secondary));
+                true
+            }
             CtlAction::SpeakerMute => {
                 let Some(st) = &mut self.state else { return false };
                 let Some(v) = st.volume.as_mut() else { return false };
@@ -1068,10 +1115,6 @@ impl Panel for ControlsPanel {
             CtlAction::Page(i) => {
                 self.page = *i;
                 true
-            }
-            CtlAction::Settings => {
-                self.act(ControlAction::Open("ms-settings:"));
-                false
             }
         }
     }
