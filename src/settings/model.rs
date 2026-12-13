@@ -55,6 +55,7 @@ pub enum Control {
     CustomInfo,
     /// Custom edition credit and repository link.
     CustomCredits,
+    Reminders,
 }
 
 pub struct Row {
@@ -88,6 +89,7 @@ impl Control {
                 | Control::AiAdd
                 | Control::Player
                 | Control::CustomCredits
+                | Control::Reminders
         )
     }
 }
@@ -501,6 +503,13 @@ pub fn pages() -> Vec<Page> {
                 row(k!("Your calendars"), k!("Google Calendar, Outlook or Todoist, by their secret link"), Control::Calendars),
                 row(k!("A note before events"), k!("On the island, 10 minutes before each one starts"), toggle("calendar", "notes", |c| c.calendar.notes)),
             ],
+        },
+        Page {
+            title: "Reminders",
+            glyph: '\u{E916}',
+            subtitle: "Manage your schedules, reminder sounds and history",
+            colour: Rgba(0x99, 0x78, 0xD8, 0xFF),
+            rows: vec![row("Smart Reminders", "", Control::Reminders)],
         },
         Page {
             title: k!("Clipboard"),

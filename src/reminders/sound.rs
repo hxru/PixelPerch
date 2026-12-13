@@ -71,6 +71,9 @@ fn generated(i:usize)->Vec<u8>{
 }
 /// Import a private copy so removing the source file cannot break reminders.
 pub fn choose(tx:crate::events::EventSender) {
+    choose_with(move |r| tx.send(crate::events::AppEvent::ReminderSound(r)));
+}
+pub fn choose_with(send: impl FnOnce(Result<String,String>) + Send + 'static) {
     use std::sync::atomic::{AtomicBool,Ordering};
     static OPEN:AtomicBool=AtomicBool::new(false);
     if OPEN.swap(true,Ordering::AcqRel){return;}
@@ -104,7 +107,7 @@ pub fn choose(tx:crate::events::EventSender) {
                 std::fs::write(&file,bytes).map_err(|e|e.to_string())?;
                 Ok(file.to_string_lossy().into_owned())
             })();
-            tx.send(crate::events::AppEvent::ReminderSound(imported));
+            send(imported);
         }
         OPEN.store(false,Ordering::Release);
     });

@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, HICON, IDC_ARROW, IMAGE_ICON, IsIconic, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW, LoadImageW, MINMAXINFO,
     SM_CXSMICON, SM_CYSMICON, RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WM_ACTIVATE, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
     WM_SIZE, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
@@ -108,12 +108,15 @@ enum Hit {
     InstallUpdate,
     Cal(CalHit),
     Apps(AppsHit),
+    Reminder(crate::reminders::ActionKind),
+    ReminderVolume(RectF),
 }
 
 /// Looks again while a calendar link is being checked.
 const TIMER_CHECK: usize = 1;
 /// Looks again while the apps on this PC are being read.
 const TIMER_APPS: usize = 2;
+const TIMER_REMINDERS: usize = 3;
 const CHECK_MS: u32 = 250;
 
 struct Win {
@@ -130,11 +133,13 @@ struct Win {
     /// Windows will say when the mouse leaves.
     tracking: bool,
     scale: f32,
+    reminder_drag: Option<RectF>,
 }
 
 /// What the window shows, and everything needed to draw it.
 struct View {
     pages: Vec<Page>,
+    reminders: crate::reminders::ReminderPanel,
     page: usize,
     cfg: Config,
     scroll: f32,
@@ -165,6 +170,20 @@ pub fn open(dev: &RenderDevice) {
     }
     if let Err(e) = create(dev) {
         log::debug(&format!("settings window failed: {e}"));
+    }
+}
+
+/// Open Settings directly to the reminder manager.
+pub fn open_reminders(dev: &RenderDevice) {
+    open(dev);
+    if let Some(w) = state(HWND(OPEN.get() as *mut _)) {
+        if let Some(i) = w.view.pages.iter().position(|p| p.title == "Reminders") {
+            w.view.page = i;
+            w.view.scroll = 0.0;
+            w.view.reminders.release();
+            unsafe { SetTimer(Some(w.hwnd), TIMER_REMINDERS, 500, None); }
+            w.redraw();
+        }
     }
 }
 
@@ -300,11 +319,12 @@ impl Win {
             content,
             surface,
             text: TextCache::default(),
-            view: View { pages: pages(), page: 0, cfg: read_config(), scroll: 0.0, drag: None, provider: 0, apps_said: None, ptr: Pointer::default(), size: (0.0, 0.0) },
+            view: View { pages: pages(), reminders: Default::default(), page: 0, cfg: read_config(), scroll: 0.0, drag: None, provider: 0, apps_said: None, ptr: Pointer::default(), size: (0.0, 0.0) },
             hits: Vec::new(),
             finger: None,
             tracking: false,
             scale,
+            reminder_drag: None,
         })
     }
 
@@ -325,13 +345,18 @@ impl Win {
                 self.redraw();
                 return None;
             }
+            WM_CHAR if self.view.pages[self.view.page].title == "Reminders" => {
+                if let Some(c) = char::from_u32(wparam.0 as u32) {
+                    if self.view.reminders.input(c) { self.redraw(); }
+                }
+            }
             WM_LBUTTONDOWN => {
                 let at = self.dip(lparam);
                 // A finger lost on the way never lifted: start afresh.
                 self.finger = None;
                 self.view.ptr = Pointer { at: Some(at), down: true };
                 // A finger may be scrolling: its tap counts when it lifts.
-                if touch::from_finger() && !matches!(self.hit_at(at), Some(Hit::Slider(..))) {
+                if touch::from_finger() && !matches!(self.hit_at(at), Some(Hit::Slider(..) | Hit::ReminderVolume(_))) {
                     self.finger = Some((at, at.1, false));
                     unsafe {
                         SetCapture(self.hwnd);
@@ -370,9 +395,20 @@ impl Win {
             // Taken away (Alt+Tab, a dialog): no button-up follows.
             WM_CAPTURECHANGED => {
                 self.finger = None;
+                self.reminder_drag = None;
                 if self.view.drag.is_some() {
                     self.on_drag_end();
                 }
+            }
+            WM_MOUSEMOVE if self.reminder_drag.is_some() => {
+                self.drag_reminder(self.dip(lparam).0);
+            }
+            WM_LBUTTONUP if self.reminder_drag.is_some() => {
+                self.drag_reminder(self.dip(lparam).0);
+                self.reminder_drag = None;
+                unsafe { let _ = ReleaseCapture(); }
+                self.view.ptr.down = false;
+                self.redraw();
             }
             WM_MOUSEMOVE if self.view.drag.is_some() => self.on_drag(self.dip(lparam).0),
             WM_LBUTTONUP if self.view.drag.is_some() => self.on_drag_end(),
@@ -388,6 +424,11 @@ impl Win {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 self.view.scroll -= delta / 120.0 * WHEEL_STEP;
                 self.redraw();
+            }
+            WM_TIMER if wparam.0 == TIMER_REMINDERS => {
+                self.view.reminders.poll_import();
+                if self.view.pages[self.view.page].title == "Reminders" { self.redraw(); }
+                else { unsafe { let _ = KillTimer(Some(self.hwnd), TIMER_REMINDERS); } }
             }
             WM_TIMER if wparam.0 == TIMER_APPS => {
                 if !apps::looking() {
@@ -504,8 +545,10 @@ impl Win {
         };
         match hit {
             Hit::Nav(i) => {
+                self.view.reminders.release();
                 self.view.page = i;
                 self.view.scroll = 0.0;
+                if self.view.pages[i].title == "Reminders" { unsafe { SetTimer(Some(self.hwnd), TIMER_REMINDERS, 500, None); } }
                 self.view.apps_said = None;
                 if self.view.pages[i].rows.iter().any(|r| matches!(r.control, Control::AiAdd)) {
                     // What was installed since is found too.
@@ -555,8 +598,26 @@ impl Win {
             }
             Hit::Cal(h) => self.on_calendar(h),
             Hit::Apps(h) => self.on_apps(h),
+            Hit::Reminder(a) => {
+                self.view.reminders.handle(a, self.hwnd, None);
+                if matches!(a, crate::reminders::ActionKind::New | crate::reminders::ActionKind::Edit(_) | crate::reminders::ActionKind::Back | crate::reminders::ActionKind::History | crate::reminders::ActionKind::Sound | crate::reminders::ActionKind::Defaults | crate::reminders::ActionKind::Schedule | crate::reminders::ActionKind::Save) {self.view.scroll = 0.0;}
+            }
+            Hit::ReminderVolume(track) => {
+                self.reminder_drag = Some(track);
+                unsafe { SetCapture(self.hwnd); }
+                self.drag_reminder(x);
+                return;
+            }
         }
         self.redraw();
+    }
+
+    fn drag_reminder(&mut self, x: f32) {
+        if let Some(track) = self.reminder_drag {
+            let v = (((x - track.x) / track.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+            self.view.reminders.handle(crate::reminders::ActionKind::SetVolume(v), self.hwnd, None);
+            self.redraw();
+        }
     }
 
     fn on_apps(&mut self, h: AppsHit) {
@@ -818,7 +879,7 @@ impl View {
         if look != Look::Idle {
             p.round_rect(r.inset(4.0), R_CARD - 4.0, lit(0x00, look));
         }
-        if !matches!(row.control, Control::CustomCredits) {
+        if !matches!(row.control, Control::CustomCredits | Control::Reminders) {
             self.draw_label(p, r, row);
         }
         let cy = r.y + r.h / 2.0;
@@ -855,6 +916,15 @@ impl View {
             Control::DataFolder => draw_data(p, &self.ptr, r, hits),
             Control::Updates => draw_updates(p, &self.ptr, r, &crate::update::status(), hits),
             Control::CustomInfo => {},
+            Control::Reminders => {
+                let mut got = Vec::new();
+                self.reminders.draw_settings(p, r.inset(INSET), &mut got);
+                hits.extend(got.into_iter().filter_map(|h| match h.action {
+                    crate::ui::hit::Action::Reminder(crate::reminders::ActionKind::VolumeTrack) => Some((h.rect, Hit::ReminderVolume(h.rect))),
+                    crate::ui::hit::Action::Reminder(a) => Some((h.rect, Hit::Reminder(a))),
+                    _ => None,
+                }));
+            }
             Control::CustomCredits => {
                 let credit = TextStyle { size: 15.0, weight: 600, color: Rgba(0xC4, 0xB5, 0xFD, 0xFF), align: Align::Center, ..TextStyle::default() };
                 let small = TextStyle { size: 12.0, color: faint(0xB0), align: Align::Center, ..TextStyle::default() };
@@ -1061,6 +1131,7 @@ fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
         Control::DataFolder => 150.0,
         Control::Updates => 144.0,
         Control::CustomCredits => 126.0,
+        Control::Reminders => 506.0,
         Control::Calendars => calendars::height(feeds::feeds().len()),
         Control::Language => language_height(w),
         _ if r.desc.is_empty() => ROW_H,
@@ -1201,7 +1272,7 @@ mod tests {
     fn view(title: &str, ptr: Pointer) -> View {
         let pages = pages();
         let page = pages.iter().position(|p| p.title == title).expect("page");
-        let mut v = View { pages, page, cfg: Config::default(), scroll: 0.0, drag: None, provider: 0, apps_said: None, ptr, size: (W, H) };
+        let mut v = View { pages, reminders: Default::default(), page, cfg: Config::default(), scroll: 0.0, drag: None, provider: 0, apps_said: None, ptr, size: (W, H) };
         v.clamp_scroll();
         v
     }
@@ -1230,6 +1301,21 @@ mod tests {
                 assert!(r.x >= 0.0 && r.x + r.w <= W && r.y + r.h > 0.0, "{}: {h:?} at {r:?}", page.title);
             }
         }
+    }
+
+    #[test]
+    fn reminders_settings_has_visible_sound_and_create_buttons() {
+        use crate::reminders::ActionKind;
+        let mut v = view("Reminders", Pointer::default());
+        let hits = drawn("settings-reminders", &v);
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Reminder(ActionKind::New))));
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Reminder(ActionKind::Defaults))));
+        v.reminders.handle(ActionKind::Defaults, HWND::default(), None);
+        let hits = drawn("settings-reminder-sounds", &v);
+        for i in 0..6 {
+            assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Reminder(ActionKind::PreviewSound(n)) if *n == i)));
+        }
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::ReminderVolume(_))));
     }
 
     #[test]

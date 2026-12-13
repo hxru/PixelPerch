@@ -154,7 +154,7 @@ pub fn tick(enabled: bool, can_show: bool) -> Option<PopupKind> {
     })
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ActionKind { New, Edit(u64), History, Back, Defaults, Schedule, Sound, Field(usize), Clear(usize), CycleRepeat, CycleMode, CycleSound, Volume(i32), VolumeTrack, SetVolume(u8), ChooseWav, SoundInterval, Inherit, Preview, Save, Delete(u64), Done(u64), SnoozeMenu(u64), Snooze(u64,u32), Page(i32) }
+pub enum ActionKind { Manage, New, Edit(u64), History, Back, Defaults, Schedule, Sound, Field(usize), Clear(usize), CycleRepeat, CycleMode, CycleSound, SelectRepeat(usize), SelectMode(usize), SelectSound(usize), PreviewSound(usize), SelectSoundInterval(u32), Volume(i32), VolumeTrack, SetVolume(u8), ChooseWav, SoundInterval, Inherit, Preview, Save, Delete(u64), Done(u64), SnoozeMenu(u64), Snooze(u64,u32), Page(i32) }
 pub fn popup_action(a: ActionKind) {
     match a {
         ActionKind::Done(id)=>done(id),
