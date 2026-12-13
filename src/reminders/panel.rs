@@ -232,8 +232,13 @@ impl ReminderPanel {
                     button(p,RectF{x:r.x+r.w-54.0,w:54.0,..r},"▶ Play",false,ActionKind::PreviewSound(i),hits);
                 }
                 let r=box_at(228.0,34.0);
-                button(p,RectF{w:r.w-112.0,..r},if prefs.wav.is_empty(){"Choose custom WAV"}else{"Change custom WAV"},prefs.sound==6,ActionKind::ChooseWav,hits);
-                if !prefs.wav.is_empty(){button(p,RectF{x:r.x+r.w-108.0,w:108.0,..r},"▶ Play WAV",false,ActionKind::PreviewSound(6),hits);}
+                if prefs.wav.is_empty(){
+                    button(p,r,"Choose custom WAV",false,ActionKind::ChooseWav,hits);
+                }else{
+                    button(p,RectF{w:r.w-192.0,..r},"Custom WAV",prefs.sound==6,ActionKind::SelectSound(6),hits);
+                    button(p,RectF{x:r.x+r.w-188.0,w:94.0,..r},"Change WAV",false,ActionKind::ChooseWav,hits);
+                    button(p,RectF{x:r.x+r.w-90.0,w:90.0,..r},"▶ Play WAV",false,ActionKind::PreviewSound(6),hits);
+                }
                 text(p,box_at(272.0,20.0),"Playback mode");
                 let sw=(a.w-12.0)/4.0;
                 for(i,name)in MODES.iter().enumerate(){button(p,RectF{x:a.x+i as f32*(sw+4.0),y:a.y+295.0,w:sw,h:30.0},name,prefs.mode==i,ActionKind::SelectMode(i),hits);}
@@ -287,7 +292,7 @@ impl ReminderPanel {
             ActionKind::Done(id)=>done(id),
             ActionKind::Snooze(id,m)=>{if is_due(id){snooze(id,m);}},
             ActionKind::SnoozeMenu(_)=>{},
-            ActionKind::Page(n)=>self.page=(self.page as i32+n).max(0)as usize,
+            ActionKind::Page(n)=>{self.page=(self.page as i32+n).max(0)as usize;},
         }
         true
     }

@@ -733,7 +733,7 @@ impl View {
         p.round_rect(RectF { x: SIDEBAR_W - 1.0, y: 0.0, w: 1.0, h }, 0.0, faint(0x0E));
         draw_brand(p);
         // Fit the additional custom page even at the minimum window height.
-        let step = ((h - NAV_TOP - 2.0) / self.pages.len() as f32).clamp(1.0, NAV_STEP);
+        let step = nav_step(h, self.pages.len());
         let nav_h = NAV_H.min(step - 2.0).max(1.0);
         for (i, page) in self.pages.iter().enumerate() {
             let r = RectF { x: 12.0, y: NAV_TOP + i as f32 * step, w: SIDEBAR_W - 24.0, h: nav_h };
@@ -1064,8 +1064,13 @@ impl View {
 /// clear of the pages above it; otherwise only the About card has it.
 fn support_spot(h: f32, pages: usize) -> Option<RectF> {
     let y = h - SUPPORT_FOOT - NAV_H;
-    let below_pages = NAV_TOP + pages as f32 * NAV_STEP;
+    let below_pages = NAV_TOP + pages as f32 * 32.0 + 4.0;
     (y >= below_pages).then_some(RectF { x: 12.0, y, w: SIDEBAR_W - 24.0, h: NAV_H })
+}
+
+fn nav_step(h: f32, pages: usize) -> f32 {
+    let bottom = support_spot(h, pages).map_or(h - 2.0, |r| r.y - 4.0);
+    ((bottom - NAV_TOP) / pages.max(1) as f32).clamp(1.0, NAV_STEP)
 }
 
 fn draw_brand(p: &mut Painter) {
@@ -1287,9 +1292,9 @@ mod tests {
     fn support_sits_at_the_sidebar_foot_only_when_it_fits_under_the_pages() {
         let n = pages().len();
         let r = support_spot(H, n).expect("room at the first size");
-        assert!(r.y >= NAV_TOP + n as f32 * NAV_STEP, "under the last page");
+        assert!(r.y >= NAV_TOP + n as f32 * nav_step(H, n), "under the last page");
         assert!(r.y + r.h <= H, "inside the window");
-        assert_eq!(support_spot(NAV_TOP + n as f32 * NAV_STEP, n), None, "no room, no link");
+        assert_eq!(support_spot(NAV_TOP + n as f32 * 32.0, n), None, "no room, no link");
     }
 
     #[test]
