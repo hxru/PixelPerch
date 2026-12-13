@@ -1,6 +1,8 @@
 //! Screen brightness: the built-in panel through WMI, external monitors
 //! through DDC/CI. Both are best-effort; a PC with neither gets Unsupported.
 
+use std::collections::HashMap;
+
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR,
     GetVCPFeatureAndVCPFeatureReply, PHYSICAL_MONITOR, SetMonitorBrightness, SetVCPFeature,
@@ -21,11 +23,12 @@ use windows::core::{BOOL, BSTR, Result, w};
 pub struct Display {
     wmi: Option<IWbemServices>,
     secondary: bool,
+    cache: HashMap<MonitorKey, CachedBrightness>,
 }
 
 impl Display {
     pub fn new() -> Display {
-        Display { wmi: connect().ok(), secondary: false }
+        Display { wmi: connect().ok(), secondary: false, cache: HashMap::new() }
     }
 
     pub fn set_target(&mut self, secondary: bool) { self.secondary = secondary; }
@@ -37,19 +40,19 @@ impl Display {
     }
 
     /// Current brightness of the selected monitor only.
-    pub fn brightness(&self) -> Option<f32> {
-        if let Some(v) = ddc_monitors(self.secondary).into_iter().find_map(|m| m.get()) { return Some(v); }
+    pub fn brightness(&mut self) -> Option<f32> {
+        if let Some(v) = ddc_monitors(self.secondary).into_iter().find_map(|m| m.get(&mut self.cache)) { return Some(v); }
         if let Some(v) = self.wmi.as_ref().filter(|_| self.wmi_allowed()).and_then(|s| wmi_brightness(s).ok()) {
             return Some(v as f32 / 100.0);
         }
         None
     }
 
-    pub fn set_brightness(&self, v: f32) -> bool {
+    pub fn set_brightness(&mut self, v: f32) -> bool {
         let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
         // Reopen the selected DDC/CI handles on a transient error. No cross-screen fallback.
         for attempt in 0..3 {
-            if ddc_monitors(self.secondary).into_iter().any(|m| m.set(v.clamp(0.0, 1.0))) { return true; }
+            if ddc_monitors(self.secondary).into_iter().any(|m| m.set(&mut self.cache, v.clamp(0.0, 1.0), attempt > 0)) { return true; }
             if self.wmi_allowed() && self.wmi.as_ref().is_some_and(|s| wmi_set(s, pct).is_ok()) { return true; }
             if attempt < 2 { std::thread::sleep(std::time::Duration::from_millis(150)); }
         }
@@ -146,28 +149,103 @@ fn vcp_range(handle: HANDLE) -> Option<BrightnessRange> {
     if ok { BrightnessRange::new(0, cur, max) } else { None }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method { Vcp, Standard }
+
+impl Method {
+    fn other(self) -> Self {
+        match self { Self::Vcp => Self::Standard, Self::Standard => Self::Vcp }
+    }
+
+    fn read(self, h: HANDLE) -> Option<BrightnessRange> {
+        match self { Self::Vcp => vcp_range(h), Self::Standard => standard_range(h) }
+    }
+
+    fn write(self, h: HANDLE, value: u32) -> bool {
+        unsafe {
+            match self {
+                Self::Vcp => SetVCPFeature(h, VCP_BRIGHTNESS, value) != 0,
+                Self::Standard => SetMonitorBrightness(h, value) != 0,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CachedBrightness {
+    method: Method,
+    range: BrightnessRange,
+    misses: u8,
+}
+
+// Keep caches separate by logical display, physical index and description.
+// A cache never authorizes writing to a handle on another display.
+type MonitorKey = (String, usize, Vec<u16>);
+
 /// External monitors that speak DDC/CI.
-struct Ddc(Vec<PHYSICAL_MONITOR>);
+struct Ddc(Vec<PHYSICAL_MONITOR>, String);
 
 impl Ddc {
-    fn get(&self) -> Option<f32> {
-        self.0.iter().find_map(|m| {
-            standard_range(m.hPhysicalMonitor).or_else(|| vcp_range(m.hPhysicalMonitor)).map(BrightnessRange::fraction)
+    fn key(&self, i: usize, m: &PHYSICAL_MONITOR) -> MonitorKey {
+        (self.1.clone(), i, m.szPhysicalMonitorDescription.to_vec())
+    }
+
+    fn get(&self, cache: &mut HashMap<MonitorKey, CachedBrightness>) -> Option<f32> {
+        self.0.iter().enumerate().find_map(|(i, m)| {
+            let key = self.key(i, m);
+            let old = cache.get(&key).copied();
+            let method = old.map_or(Method::Vcp, |c| c.method);
+            let h = m.hPhysicalMonitor;
+            if let Some(range) = method.read(h) {
+                cache.insert(key, CachedBrightness { method, range, misses: 0 });
+                return Some(range.fraction());
+            }
+            // A busy DDC bus can miss an occasional read. Keep the last
+            // confirmed value briefly instead of disabling the slider.
+            if let Some(mut c) = old {
+                c.misses = c.misses.saturating_add(1);
+                cache.insert(key.clone(), c);
+                if c.misses <= 2 { return Some(c.range.fraction()); }
+            }
+            let method = method.other();
+            if let Some(range) = method.read(h) {
+                cache.insert(key, CachedBrightness { method, range, misses: 0 });
+                return Some(range.fraction());
+            }
+            None
         })
     }
 
-    fn set(&self, v: f32) -> bool {
+    fn set(&self, cache: &mut HashMap<MonitorKey, CachedBrightness>, v: f32, allow_fallback: bool) -> bool {
         let mut any = false;
-        for m in &self.0 {
+        for (i, m) in self.0.iter().enumerate() {
             let h = m.hPhysicalMonitor;
-            if let Some(range) = standard_range(h) {
-                if unsafe { SetMonitorBrightness(h, range.value(v)) } != 0 {
+            let key = self.key(i, m);
+            let old = cache.get(&key).copied();
+            let preferred = old.map_or(Method::Vcp, |c| c.method);
+            for method in [preferred, preferred.other()] {
+                if method != preferred && old.is_some() && !allow_fallback { break; }
+                // Use the previously confirmed range; no compulsory read
+                // immediately before a write on an already known monitor.
+                let range = old.filter(|c| c.method == method).map(|c| c.range).or_else(|| method.read(h));
+                let Some(mut range) = range else { continue };
+                let target = range.value(v);
+                if method.write(h, target) {
+                    range.current = target;
+                    cache.insert(key.clone(), CachedBrightness { method, range, misses: 0 });
                     any = true;
-                    continue;
+                    break;
                 }
-            }
-            if let Some(range) = vcp_range(h) {
-                any |= unsafe { SetVCPFeature(h, VCP_BRIGHTNESS, range.value(v)) } != 0;
+                // Some monitors apply a command despite a failed response.
+                // Only count that as success if a fresh read confirms it.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Some(actual) = method.read(h) {
+                    cache.insert(key.clone(), CachedBrightness { method, range: actual, misses: 0 });
+                    if actual.current.abs_diff(actual.value(v)) <= 1 {
+                        any = true;
+                        break;
+                    }
+                }
             }
         }
         any
@@ -215,13 +293,13 @@ fn ddc_monitors(secondary: bool) -> Vec<Ddc> {
     let mut selected: Vec<_> = mons.into_iter().filter_map(|h| crate::monitors::info_for(h).map(|m| (h, m)))
         .filter(|(_, m)| m.primary != secondary).collect();
     selected.sort_by(|a, b| a.1.id.cmp(&b.1.id));
-    selected.into_iter().take(1).map(|(h, _)| h)
-        .filter_map(|h| unsafe {
+    selected.into_iter().take(1)
+        .filter_map(|(h, info)| unsafe {
             let mut n = 0u32;
             GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).ok()?;
             let mut list = vec![PHYSICAL_MONITOR::default(); n as usize];
             GetPhysicalMonitorsFromHMONITOR(h, &mut list).ok()?;
-            Some(Ddc(list))
+            Some(Ddc(list, info.id))
         })
         .collect()
 }
