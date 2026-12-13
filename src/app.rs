@@ -85,6 +85,8 @@ const RECHECK_LOOKS: u32 = 6;
 const TIMER_KEYS: usize = 10;
 /// A second look at the work area: Windows can finish moving it a little later.
 const TIMER_AREA: usize = 13;
+const TIMER_LYRICS: usize = 14;
+const LYRIC_TRANSITION_MS: u64 = 180;
 const AREA_AGAIN_MS: u32 = 400;
 /// Room between a bar along the top and the island below it (DIP): more
 /// than a dock grows under the pointer.
@@ -136,6 +138,8 @@ pub struct App {
     dwell: HoverDwell,
     smart: SmartPill,
     smart_region: bool,
+    lyric_line: Option<String>,
+    lyric_changed_at: u64,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -332,6 +336,8 @@ impl App {
             dwell: HoverDwell::default(),
             smart: SmartPill::default(),
             smart_region: false,
+            lyric_line: None,
+            lyric_changed_at: 0,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -704,6 +710,37 @@ impl App {
         else { rest_size(self.presence, live, island.idle, island.music_line) }
     }
 
+    fn lyrics_width(&self) -> Option<f32> {
+        if !self.cfg.current.custom.live_lyrics { return None; }
+        self.panels.iter().find_map(|p| p.compact_lyric_width())
+    }
+
+    fn lyrics_limit(&self) -> f32 {
+        let c = &self.cfg.current;
+        (c.custom.lyrics_max_width.clamp(220, 500) as f32)
+            .min(self.monitor.rect.width() as f32 / self.monitor.scale)
+            .max(c.island.collapsed_w)
+    }
+
+    fn lyric_island(&self) -> config::IslandCfg {
+        let mut island = self.cfg.current.island.clone();
+        if let Some(w) = self.lyrics_width() {
+            island.collapsed_w = w.min(self.lyrics_limit()).max(island.collapsed_w);
+        }
+        island
+    }
+
+    fn island_frame(&self, area: RectI) -> RectI {
+        let mut island = self.cfg.current.island.clone();
+        if self.cfg.current.custom.live_lyrics { island.collapsed_w = self.lyrics_limit(); }
+        frame_rect(area, self.monitor.scale, &island)
+    }
+
+    fn compact_lyric(&self, now: u64) -> Option<String> {
+        if self.size != SizeClass::Collapsed || !self.cfg.current.custom.live_lyrics { return None; }
+        self.panels.iter().find_map(|p| p.compact_lyric(now))
+    }
+
     /// Only the line takes input, and only after the shape has settled.
     fn smart_line(&self) -> bool {
         self.presence == Presence::Smart && self.smart.slim && self.size == SizeClass::Slim && !self.paused
@@ -731,7 +768,7 @@ impl App {
         let island = &self.cfg.current.island;
         let live = self.panels.iter().any(|p| p.live().is_some());
         let size = rest_size(Presence::Smart, live, island.idle, island.music_line);
-        let pill = island_rect(self.area, self.monitor.scale, island, size);
+        let pill = island_rect(self.area, self.monitor.scale, &self.lyric_island(), size);
         let line = island_rect(self.area, self.monitor.scale, island, SizeClass::Slim);
         pill.union(&line)
     }
@@ -739,7 +776,8 @@ impl App {
     /// Whether music started or ended while closed, for another size.
     fn rest_changed(&self) -> bool {
         let closed = self.size != SizeClass::Expanded && !self.size.is_popup();
-        closed && !self.paused && self.presence != Presence::Hidden && self.size != self.rest_size()
+        closed && !self.paused && self.presence != Presence::Hidden && (self.size != self.rest_size()
+            || (self.size == SizeClass::Collapsed && self.target_rect.width() != (self.lyric_island().collapsed_w * self.monitor.scale).round() as i32))
     }
 
     /// The closed island takes its new size.
@@ -757,6 +795,7 @@ impl App {
     /// The content surface is always expanded-size; the island clip reveals part of it.
     fn resize_content(&mut self) -> Result<()> {
         let (w, h) = island_size_dip(&self.cfg.current.island, SizeClass::Expanded);
+        let w = if self.cfg.current.custom.live_lyrics { w.max(self.lyrics_limit()) } else { w };
         let s = self.monitor.scale;
         self.visual.resize_content(&self.dev, (w * s).ceil(), (h * s).ceil())
     }
@@ -768,13 +807,14 @@ impl App {
     /// moves only for another monitor or island settings.
     pub fn place(&mut self, size: SizeClass, animate: bool) -> Result<()> {
         self.clear_smart_region();
-        let island = &self.cfg.current.island;
+        let effective = self.lyric_island();
+        let island = &effective;
         let scale = self.monitor.scale;
         let area = self.island_area();
         let target = island_rect(area, scale, island, size);
         let (radius, hang, shoulder) = shape_of(island, size, scale);
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
-        let frame = frame_rect(area, scale, island);
+        let frame = self.island_frame(area);
         let moved = self.window_rect != frame;
         if moved {
             self.move_window(frame)?;
@@ -809,7 +849,7 @@ impl App {
 
     /// A bar came, went or moved: the island goes below it, or back up.
     fn follow_work_area(&mut self) {
-        let frame = frame_rect(self.island_area(), self.monitor.scale, &self.cfg.current.island);
+        let frame = self.island_frame(self.island_area());
         if frame != self.window_rect
             && let Err(e) = self.place(self.size, false)
         {
@@ -848,6 +888,7 @@ impl App {
     fn redraw(&mut self) {
         let theme = self.cfg.current.active_theme().clone();
         let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
+        let cw = if self.size == SizeClass::Collapsed { self.target_rect.width() as f32 / self.monitor.scale } else { cw };
         // Draw inside the body: a hanging notch's shoulders take the outer columns.
         let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
         let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };
@@ -859,6 +900,15 @@ impl App {
         let glow = slim_glow(live.as_ref().map(|l| l.color), self.cfg.current.music.tint);
         // Without a picture there is no colour of its own to take.
         self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
+        let now = Self::now_ms();
+        let line = self.compact_lyric(now);
+        if line != self.lyric_line {
+            self.lyric_line = line;
+            self.lyric_changed_at = now;
+        }
+        let lyric = self.lyric_line.as_deref();
+        let progress = (now.saturating_sub(self.lyric_changed_at) as f32 / LYRIC_TRANSITION_MS as f32).clamp(0.0, 1.0);
+        let animation = self.cfg.current.custom.lyrics_animation;
         let panels = &mut self.panels;
         let mut hits = Vec::new();
         let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
@@ -892,6 +942,21 @@ impl App {
                             Some(bmp) => p.image(bmp, r, 7.0),
                             None => p.icon('\u{E8D6}', r, 13.0, l.color),
                         }
+                        if let Some(line) = lyric {
+                            let x = r.x + r.w + 8.0;
+                            let right = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - 8.0;
+                            let w = right - x;
+                            if w > 12.0 {
+                                let (dy, alpha) = match animation {
+                                    config::LyricAnimation::Fade => (0.0, progress),
+                                    config::LyricAnimation::Slide => (5.0 * (1.0 - progress), progress),
+                                    config::LyricAnimation::None => (0.0, 1.0),
+                                };
+                                let c = theme.text;
+                                let st = TextStyle { size: 12.0, weight: 500, color: config::Rgba(c.0, c.1, c.2, (c.3 as f32 * alpha).round() as u8), align: crate::ui::painter::Align::Center, ..TextStyle::default() };
+                                p.text(line, RectF { x, y: dy, w, h: full.h - dy }, &st);
+                            }
+                        }
                     }
                 }
                 // A popup on its way out has nothing left to show.
@@ -915,6 +980,7 @@ impl App {
 
     /// Runs the redraw timer only while the open panel needs it, at its rate.
     fn update_tick(&self) {
+        self.update_lyric_timer();
         let want = if self.size == SizeClass::Expanded { self.panels[self.active].tick_ms() } else { None };
         unsafe {
             if let Some(ms) = want {
@@ -931,13 +997,34 @@ impl App {
         }
     }
 
+    fn update_lyric_timer(&self) {
+        let active = !self.paused && self.presence != Presence::Hidden
+            && self.size == SizeClass::Collapsed && self.lyrics_width().is_some();
+        unsafe {
+            if active { SetTimer(Some(self.hwnd()), TIMER_LYRICS, 50, None); }
+            else { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
+        }
+    }
+
+    fn on_lyric_tick(&mut self) {
+        if self.paused || self.presence == Presence::Hidden || self.size != SizeClass::Collapsed || self.lyrics_width().is_none() {
+            unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
+            return;
+        }
+        let now = Self::now_ms();
+        let changing = self.cfg.current.custom.lyrics_animation != config::LyricAnimation::None
+            && self.lyric_line.is_some() && now.saturating_sub(self.lyric_changed_at) <= LYRIC_TRANSITION_MS + 50;
+        if changing || self.compact_lyric(now) != self.lyric_line { self.redraw(); }
+    }
+
     /// Equaliser bars on the closed pill while something plays.
     fn update_bars(&mut self) {
         let live = self.panels.iter().find_map(|p| p.live());
         let show = self.size == SizeClass::Collapsed && !self.paused && self.presence != Presence::Hidden;
         let place = match (show, live) {
             (true, Some(l)) => {
-                let (w, h) = island_size_dip(&self.cfg.current.island, SizeClass::Collapsed);
+                let (_, h) = island_size_dip(&self.cfg.current.island, SizeClass::Collapsed);
+                let w = self.target_rect.width() as f32 / self.monitor.scale;
                 let sh = crate::layout::shoulder_dip(&self.cfg.current.island, SizeClass::Collapsed);
                 let s = self.monitor.scale;
                 Some(((w - sh - LIVE_PAD - 4.0 - LIVE_BARS_W) * s, (h - LIVE_BARS_H) / 2.0 * s, LIVE_BARS_H * s, s, l.color))
@@ -1345,6 +1432,11 @@ impl App {
             self.panels = arrange_panels(&new_order, old, &self.tx);
             self.active = active_id.and_then(|id| self.panels.iter().position(|p| p.id() == id)).unwrap_or(0);
         }
+        let hwnd = self.hwnd();
+        for p in self.panels.iter_mut() {
+            let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev };
+            p.on_config(&mut ctx);
+        }
         self.update_foreground_watch();
         self.tell_tabs();
         self.clear_smart_region();
@@ -1382,6 +1474,7 @@ impl App {
             let _ = ShowWindow(self.hwnd(), if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         self.set_polling(show);
+        self.update_lyric_timer();
         for p in self.panels.iter_mut() {
             p.on_visibility(show);
         }
@@ -2021,6 +2114,10 @@ impl App {
                 }
                 let (x, y) = self.island_px(lparam);
                 self.on_click(x, y);
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_LYRICS => {
+                self.on_lyric_tick();
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_TICK => {

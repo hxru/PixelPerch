@@ -555,7 +555,9 @@ fn custom_page() -> Page {
             row("Shrink delay", "", slider("custom", "smart_collapse_ms", 0.0, 1000.0, 25.0, " ms", |c| c.custom.smart_collapse_ms.min(1000) as f32)),
             row("Restore delay", "", slider("custom", "smart_restore_ms", 0.0, 1500.0, 25.0, " ms", |c| c.custom.smart_restore_ms.min(1500) as f32)),
             row("Windows Jump Lists", "Browser actions and Windows recent items", toggle("custom", "jump_lists", |c| c.custom.jump_lists)).apart(),
-            row("Live Lyrics Island", "Synced lyrics in the closed notch — coming soon", Control::CustomInfo),
+            row("Live Lyrics Island", "Show synced lyrics in the closed pill", toggle("custom", "live_lyrics", |c| c.custom.live_lyrics)).apart(),
+            row("Maximum lyrics width", "", slider("custom", "lyrics_max_width", 220.0, 500.0, 10.0, " DIP", |c| c.custom.lyrics_max_width.clamp(220, 500) as f32)),
+            row("Lyrics animation", "", Control::Choice { table: "custom", key: "lyrics_animation", options: &[("fade", "Fade"), ("slide", "Slide"), ("none", "None")], get: |c| c.custom.lyrics_animation.name() }),
             row("Custom by hxru", "", Control::CustomCredits),
         ],
     }

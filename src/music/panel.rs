@@ -324,7 +324,7 @@ pub struct MusicPanel {
     lyrics_on: bool,
     /// Recent tracks' lyrics (empty = looked up, none found).
     lyrics: VecDeque<(TrackKey, Vec<LyricLine>)>,
-    lyrics_pending: Option<TrackKey>,
+    lyrics_pending: std::collections::HashSet<TrackKey>,
     /// The last button pressed and when, for its fading glow.
     pressed: Option<(MusicAction, u64)>,
     /// The position last shown, for the track it belongs to.
@@ -349,7 +349,7 @@ impl MusicPanel {
             drag: None,
             lyrics_on: false,
             lyrics: VecDeque::new(),
-            lyrics_pending: None,
+            lyrics_pending: std::collections::HashSet::new(),
             pressed: None,
             shown_pos: None,
             audio: None,
@@ -389,14 +389,14 @@ impl MusicPanel {
     fn maybe_fetch_lyrics(&mut self, ctx: &Ctx) {
         self.lyrics_on = ctx.cfg.music.lyrics;
         let Some(s) = &self.snap else { return };
-        if !self.lyrics_on || s.title.is_empty() {
+        if !(self.lyrics_on || ctx.cfg.custom.live_lyrics) || s.title.is_empty() {
             return;
         }
         let key = (s.title.clone(), s.artist.clone());
-        if self.lines_for(&key).is_some() || self.lyrics_pending.as_ref() == Some(&key) {
+        if self.lines_for(&key).is_some() || self.lyrics_pending.contains(&key) {
             return;
         }
-        self.lyrics_pending = Some(key.clone());
+        self.lyrics_pending.insert(key.clone());
         fetch(ctx.tx.clone(), TrackQuery { key, album: s.album.clone(), duration_ms: s.duration_ms });
     }
 
@@ -619,9 +619,8 @@ impl Panel for MusicPanel {
                 self.snap.is_some()
             }
             AppEvent::Lyrics { key, lines } => {
-                if self.lyrics_pending.as_ref() == Some(key) {
-                    self.lyrics_pending = None;
-                }
+                self.lyrics_pending.remove(key);
+                self.lyrics.retain(|(k, _)| k != key);
                 if self.lyrics.len() >= LYRICS_CACHE {
                     self.lyrics.pop_front();
                 }
@@ -638,6 +637,28 @@ impl Panel for MusicPanel {
         frame_interval(moving, age)
     }
 
+    fn on_config(&mut self, ctx: &mut Ctx) {
+        self.maybe_fetch_lyrics(ctx);
+    }
+
+    fn compact_lyric(&self, now: u64) -> Option<String> {
+        let s = self.snap.as_ref().filter(|s| s.playing)?;
+        let lines = self.lines_for(&(s.title.clone(), s.artist.clone()))?;
+        let line = &lines[current_line(lines, estimate_position(s, now))?];
+        let text = line.text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    fn compact_lyric_width(&self) -> Option<f32> {
+        let s = self.snap.as_ref().filter(|s| s.playing)?;
+        let lines = self.lines_for(&(s.title.clone(), s.artist.clone()))?;
+        // Stable for this track, with extra space for the art, bars and padding.
+        let longest = lines.iter().filter(|l| !l.text.trim().is_empty()).map(|l| {
+            l.text.chars().map(|ch| if ch.is_ascii() { 6.5 } else { 11.0 }).sum::<f32>()
+        }).reduce(f32::max)?;
+        Some(longest + 104.0)
+    }
+
     fn live(&self) -> Option<Live> {
         let s = self.snap.as_ref()?;
         if !s.playing {
@@ -651,6 +672,18 @@ impl Panel for MusicPanel {
 mod tests {
     use super::*;
     use crate::ui::painter::shot;
+
+    #[test]
+    fn compact_lyrics_follow_position_and_do_not_depend_on_expanded_toggle() {
+        let mut m = playing();
+        m.lyrics_on = false;
+        let start = m.snap.as_ref().unwrap().updated_at_ms;
+        assert_eq!(m.compact_lyric(start).as_deref(), Some("And the lights come on below"));
+        assert_eq!(m.compact_lyric(start + 5000).as_deref(), Some("One by one by one"));
+        assert!(m.compact_lyric_width().is_some());
+        m.snap.as_mut().unwrap().playing = false;
+        assert!(m.compact_lyric(start + 5000).is_none());
+    }
 
     #[test]
     fn no_lyrics_note_shows_only_after_a_lookup_found_none() {
