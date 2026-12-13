@@ -126,6 +126,7 @@ fn next_due(r: &Reminder, at: i64) -> Option<i64> {
     }
     None
 }
+pub fn passive_active()->bool { STATE.with_borrow(|s|s.auto_until.is_some()) }
 pub fn has_due() -> bool { let t=now(); STATE.with_borrow(|s| s.data.entries.iter().any(|r| r.due <= t) || s.data.presets.iter().any(|p|p.enabled&&p.due<=t)) }
 pub fn is_due(id: u64) -> bool { let t=now(); STATE.with_borrow(|s| if let Some(i)=preset_index(id){let p=&s.data.presets[i];p.enabled&&p.due<=t}else{s.data.entries.iter().any(|r| r.id == id && r.due <= t)}) }
 fn reset_alert(id: u64) {

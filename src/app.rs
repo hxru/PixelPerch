@@ -638,7 +638,12 @@ impl App {
             if needs_sync { self.show_current_popup(); }
         }
         // Never retain the thin line clipping region after returning to a pill.
-        if self.smart_region && !self.smart_line(){self.clear_smart_region();if self.size!=SizeClass::Expanded && !self.size.is_popup(){self.restore_closed(false);}}
+        if self.smart_region && !self.smart_line(){
+            self.clear_smart_region();
+            if self.size==SizeClass::Expanded {overlay::set_click_through(self.hwnd(), false);}
+            else if self.size.is_popup(){self.show_current_popup();}
+            else {self.restore_closed(false);}
+        }
         // A stale timer may have reset Smart Pill without moving its shape.
         if self.rest_changed() {
             self.restore_closed(false);
@@ -725,7 +730,7 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
             }
             if self.size.is_popup() {
-                if self.cursor_inside() {
+                if self.cursor_inside() && !crate::reminders::passive_active() {
                     self.expand();
                 } else {
                     self.close_popup();
@@ -773,6 +778,9 @@ impl App {
     /// starts moving. A slow, interrupted or non-animated spring must never
     /// leave a visible pill with its content faded out.
     fn restore_closed(&mut self, animate: bool) {
+        // Restoring from the clipped Smart Pill line must settle the geometry
+        // synchronously; an interrupted spring can leave the pill invisible.
+        let animate = animate && !(self.presence == Presence::Smart && self.size == SizeClass::Slim && self.rest_size() != SizeClass::Slim);
         let _ = self.visual.set_bars(None);
         let _ = self.visual.set_content_opacity(0.0);
         if let Err(e) = self.place(self.rest_size(), animate) {

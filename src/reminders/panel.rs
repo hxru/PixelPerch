@@ -386,7 +386,7 @@ impl ReminderPanel {
             ActionKind::Edit(id)=>self.editor(Some(id)),
             ActionKind::History=>{self.release();self.view=View::History;self.page=0;},
             ActionKind::Back=>{self.release();self.view=if self.preset.take().is_some(){View::Presets}else{View::List};self.page=0;},
-            ActionKind::Defaults=>{self.release();self.prefs=data().defaults;self.view=View::Defaults;self.inherit=false;self.message.clear();},
+            ActionKind::Defaults=>{self.release();self.preset=None;self.prefs=data().defaults;self.view=View::Defaults;self.inherit=false;self.message.clear();},
             ActionKind::Schedule=>{self.release();self.view=View::Schedule;},
             ActionKind::Sound=>{self.release();self.view=View::Sound;},
             ActionKind::Field(i)=>{self.release();self.focus=Some(i);self.fields[i].focus(hwnd);},
