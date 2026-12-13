@@ -75,16 +75,16 @@ impl ReminderPanel {
     }
     fn row(p:&mut Painter,r:RectF,labels:&[(&str,ActionKind)],hits:&mut Vec<HitRegion>){
         let w=(r.w-4.0*(labels.len().saturating_sub(1))as f32)/labels.len().max(1)as f32;
-        for(i,(l,a))in labels.iter().enumerate(){button(p,RectF{x:r.x+i as f32*(w+4.0),w,..r},l,matches!(a,ActionKind::Save|ActionKind::New),a.clone(),hits);}
+        for(i,(l,a))in labels.iter().enumerate(){button(p,RectF{x:r.x+i as f32*(w+4.0),w,..r},l,matches!(a,ActionKind::Save|ActionKind::New|ActionKind::Done(_)),*a,hits);}
     }
     fn list(&self,p:&mut Painter,a:RectF,hits:&mut Vec<HitRegion>,history:bool){
         let d=data(); let mut entries=d.entries;entries.sort_by_key(|r|(r.due,r.id));
         tile(p,RectF{x:a.x,y:a.y,w:32.0,h:32.0},'\u{E916}');
-        Self::text(p,RectF{x:a.x+42.0,y:a.y,w:a.w-262.0,h:20.0},"Reminders",true);
-        Self::text(p,RectF{x:a.x+42.0,y:a.y+18.0,w:a.w-262.0,h:16.0},&format!("{} scheduled",entries.len()),false);
-        button(p,RectF{x:a.x+a.w-222.0,y:a.y+2.0,w:76.0,h:28.0},"History",history,ActionKind::History,hits);
+        Self::text(p,RectF{x:a.x+42.0,y:a.y,w:a.w-306.0,h:20.0},if history{"History"}else{"Reminders"},true);
+        Self::text(p,RectF{x:a.x+42.0,y:a.y+18.0,w:a.w-306.0,h:16.0},&format!("{} {}",if history{d.history.len()}else{entries.len()},if history{"completed"}else{"scheduled"}),false);
+        button(p,RectF{x:a.x+a.w-264.0,y:a.y+2.0,w:36.0,h:28.0},"+",true,ActionKind::New,hits);
+        button(p,RectF{x:a.x+a.w-222.0,y:a.y+2.0,w:76.0,h:28.0},if history{"Upcoming"}else{"History"},false,if history{ActionKind::Back}else{ActionKind::History},hits);
         button(p,RectF{x:a.x+a.w-140.0,y:a.y+2.0,w:140.0,h:28.0},"Manage in Settings",true,ActionKind::Manage,hits);
-        if history{button(p,RectF{x:a.x+42.0,y:a.y+2.0,w:100.0,h:27.0},"Upcoming",false,ActionKind::Back,hits);}
         let count=if history{d.history.len()}else{entries.len()};
         let per=((a.h-73.0)/49.0).floor().max(1.0)as usize;
         let page=self.page.min(count.saturating_sub(1)/per);
@@ -204,7 +204,7 @@ impl ReminderPanel {
                     card(p,box_at(190.0,152.0),false);
                     let center=a.x+a.w/2.0;
                     tile(p,RectF{x:center-20.0,y:a.y+205.0,w:40.0,h:40.0},'\u{E916}');
-                    p.text(if history{"No completed reminders yet"}else{"A little reminder goes a long way"},box_at(252.0,25.0),&TextStyle{size:15.0,weight:600,color:t.text,align:Align::Center,..TextStyle::default()});
+                    p.text(if history{"No completed reminders yet"}else{"No upcoming reminders"},box_at(252.0,25.0),&TextStyle{size:15.0,weight:600,color:t.text,align:Align::Center,..TextStyle::default()});
                     if !history{button(p,RectF{x:center-75.0,y:a.y+290.0,w:150.0,h:32.0},"+ Add reminder",true,ActionKind::New,hits);}
                 }
                 for j in 0..per {
