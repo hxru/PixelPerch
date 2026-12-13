@@ -711,8 +711,11 @@ impl App {
     }
 
     fn lyrics_width(&self) -> Option<f32> {
-        if !self.cfg.current.custom.live_lyrics { return None; }
-        self.panels.iter().find_map(|p| p.compact_lyric_width())
+        if self.cfg.current.custom.live_lyrics {
+            if let Some(w) = self.panels.iter().find_map(|p| p.compact_lyric_width()) { return Some(w); }
+        }
+        let (title, artist) = self.panels.iter().find_map(|p| p.compact_track())?;
+        Some(104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0)
     }
 
     fn lyrics_limit(&self) -> f32 {
@@ -732,7 +735,7 @@ impl App {
 
     fn island_frame(&self, area: RectI) -> RectI {
         let mut island = self.cfg.current.island.clone();
-        if self.cfg.current.custom.live_lyrics { island.collapsed_w = self.lyrics_limit(); }
+        island.collapsed_w = self.lyrics_limit();
         frame_rect(area, self.monitor.scale, &island)
     }
 
@@ -795,7 +798,7 @@ impl App {
     /// The content surface is always expanded-size; the island clip reveals part of it.
     fn resize_content(&mut self) -> Result<()> {
         let (w, h) = island_size_dip(&self.cfg.current.island, SizeClass::Expanded);
-        let w = if self.cfg.current.custom.live_lyrics { w.max(self.lyrics_limit()) } else { w };
+        let w = w.max(self.lyrics_limit());
         let s = self.monitor.scale;
         self.visual.resize_content(&self.dev, (w * s).ceil(), (h * s).ceil())
     }
@@ -907,6 +910,7 @@ impl App {
             self.lyric_changed_at = now;
         }
         let lyric = self.lyric_line.as_deref();
+        let track = self.panels.iter().find_map(|p| p.compact_track());
         let progress = (now.saturating_sub(self.lyric_changed_at) as f32 / LYRIC_TRANSITION_MS as f32).clamp(0.0, 1.0);
         let animation = self.cfg.current.custom.lyrics_animation;
         let panels = &mut self.panels;
@@ -956,6 +960,20 @@ impl App {
                                 let st = TextStyle { size: 12.0, weight: 500, color: config::Rgba(c.0, c.1, c.2, (c.3 as f32 * alpha).round() as u8), align: crate::ui::painter::Align::Center, ..TextStyle::default() };
                                 p.text(line, RectF { x, y: dy, w, h: full.h - dy }, &st);
                             }
+                        } else if let Some((title, artist)) = &track {
+                            let x = r.x + r.w + 8.0;
+                            let w = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - 8.0 - x;
+                            if w > 12.0 {
+                                let title_style = TextStyle { size: 11.5, weight: 600, color: theme.text, align: crate::ui::painter::Align::Center, ..TextStyle::default() };
+                                let artist_style = TextStyle { size: 10.0, color: theme.subtext, ..title_style };
+                                if artist.is_empty() || full.h < 30.0 {
+                                    let name = if artist.is_empty() { title.clone() } else { format!("{title} — {artist}") };
+                                    p.text(&name, RectF { x, y: 0.0, w, h: full.h }, &title_style);
+                                } else {
+                                    p.text(title, RectF { x, y: 1.0, w, h: full.h / 2.0 }, &title_style);
+                                    p.text(artist, RectF { x, y: full.h / 2.0, w, h: full.h / 2.0 - 1.0 }, &artist_style);
+                                }
+                            }
                         }
                     }
                 }
@@ -999,7 +1017,8 @@ impl App {
 
     fn update_lyric_timer(&self) {
         let active = !self.paused && self.presence != Presence::Hidden
-            && self.size == SizeClass::Collapsed && self.lyrics_width().is_some();
+            && self.size == SizeClass::Collapsed && self.cfg.current.custom.live_lyrics
+            && self.panels.iter().any(|p| p.compact_lyric_width().is_some());
         unsafe {
             if active { SetTimer(Some(self.hwnd()), TIMER_LYRICS, 50, None); }
             else { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
@@ -1007,7 +1026,8 @@ impl App {
     }
 
     fn on_lyric_tick(&mut self) {
-        if self.paused || self.presence == Presence::Hidden || self.size != SizeClass::Collapsed || self.lyrics_width().is_none() {
+        if self.paused || self.presence == Presence::Hidden || self.size != SizeClass::Collapsed || !self.cfg.current.custom.live_lyrics
+            || !self.panels.iter().any(|p| p.compact_lyric_width().is_some()) {
             unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
             return;
         }

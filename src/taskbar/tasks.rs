@@ -64,9 +64,16 @@ fn same(a: &str, b: &str) -> bool {
     !a.is_empty() && a.to_lowercase() == b.to_lowercase()
 }
 
+fn is_explorer(exe: &str) -> bool {
+    std::env::var("WINDIR").ok().is_some_and(|dir| same(exe, &format!("{dir}\\explorer.exe")))
+}
+
 pub fn matches_pin(w: &TaskWindow, p: &PinKeys) -> bool {
     let by_id = matches!((p.aumid.as_deref(), w.aumid.as_deref()), (Some(a), Some(b)) if same(a, b));
     by_id || p.exe.as_deref().is_some_and(|e| same_program(e, &w.exe))
+        || (p.aumid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case("Microsoft.Windows.Explorer"))
+            && is_explorer(&w.exe))
+        || (p.exe.as_deref().is_some_and(is_explorer) && w.aumid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case("Microsoft.Windows.Explorer")))
 }
 
 /// `<root>\app-<version>\<name>`, lowercased: an app that updates itself

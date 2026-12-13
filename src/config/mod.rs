@@ -761,6 +761,8 @@ impl LyricAnimation {
 #[serde(default, deny_unknown_fields)]
 pub struct CustomCfg {
     pub dock_transparent: bool,
+    pub dock_background: bool,
+    pub icon_background: bool,
     pub dock_opacity: u32,
     pub dock_border: bool,
     pub magnification: bool,
@@ -779,7 +781,7 @@ pub struct CustomCfg {
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
+        Self { dock_transparent: false, dock_background: true, icon_background: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
     }
 }
 
@@ -800,7 +802,7 @@ fn custom_dock_preferences_keep_original_defaults_and_override_opacity() {
 
 impl CustomCfg {
     pub fn background_opacity(&self) -> f32 {
-        if self.dock_transparent { 0.0 } else { self.dock_opacity.min(100) as f32 / 100.0 }
+        if self.dock_transparent || !self.dock_background { 0.0 } else { self.dock_opacity.min(100) as f32 / 100.0 }
     }
 
     pub fn show_dock_border(&self) -> bool {

@@ -245,6 +245,7 @@ pub struct Bar {
     /// How large the app icons are, as far as the thickness allows.
     icons: f32,
     show_border: bool,
+    icon_background: bool,
     gap: f32,
     /// The edge a notch dock hangs from; `None` for an island.
     hang: Option<Edge>,
@@ -398,6 +399,7 @@ impl Bar {
             thick,
             icons: icon_scale(cfg.icon_scale(), thick),
             show_border: true,
+            icon_background: true,
             gap,
             hang,
             full: cfg.width == crate::config::BarWidth::Full,
@@ -690,6 +692,8 @@ impl Bar {
             self.place(dev)?;
         }
         self.show_border = custom.show_dock_border();
+        self.icon_background = custom.icon_background;
+        if !self.icon_background { self.visual.set_highlight(None, 0.0, Rgba(0, 0, 0, 0))?; }
         self.visual.set_theme(theme)?;
         self.visual.set_background_opacity(custom.background_opacity())
     }
@@ -717,7 +721,7 @@ impl Bar {
             w: dock.width() as f32 / s - 2.0 * dx,
             h: dock.height() as f32 / s - 2.0 * dy,
         };
-        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, style: self.lens_style };
+        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, icon_background: self.icon_background, style: self.lens_style };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
@@ -726,6 +730,7 @@ impl Bar {
 
     /// Glides the glass highlight to the part under the pointer (or fades it).
     pub fn show_hover(&mut self, part: Option<BarHit>, theme: &Theme) {
+        let part = if self.icon_background { part } else { part.filter(|h| !matches!(h, BarHit::Start | BarHit::Search | BarHit::Task(_))) };
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
         // It glides straight to the size its icon is growing to.
@@ -889,6 +894,7 @@ struct Look<'a> {
     /// The icon size chosen (see `icon_scale`).
     icons: f32,
     show_border: bool,
+    icon_background: bool,
     style: super::lens::Style,
 }
 
@@ -978,7 +984,7 @@ fn desktop_mark(cell: RectF, side: Side) -> RectF {
 /// (or a plain app glyph), and the running pill.
 fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
     let (theme, side) = (look.theme, look.side);
-    let back = if t.flashing {
+    let back = if !look.icon_background { None } else if t.flashing {
         Some(Rgba(accent.0, accent.1, accent.2, FLASH_ALPHA))
     } else if t.active {
         Some(Rgba(theme.text.0, theme.text.1, theme.text.2, ACTIVE_ALPHA))
@@ -1404,7 +1410,7 @@ mod tests {
                 desktop: true,
                 desktop_line: true,
             };
-            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, show_border: true, style: crate::taskbar::lens::Style::default() };
+            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, show_border: true, icon_background: true, style: crate::taskbar::lens::Style::default() };
             paint(p, &parts, RectF { x: 0.0, y: h - thick, w, h: thick }, &scene, &look);
         });
     }

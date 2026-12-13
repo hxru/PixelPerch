@@ -239,8 +239,9 @@ fn link_keys(path: &str) -> PinKeys {
 /// What identifies a pin's windows.
 pub fn keys_for(entry: &str) -> PinKeys {
     match pin_target(entry) {
+        PinTarget::App(id) if id.eq_ignore_ascii_case("Microsoft.Windows.Explorer") => PinKeys { aumid: Some(id), exe: std::env::var("WINDIR").ok().map(|w| format!("{w}\\explorer.exe")) },
         PinTarget::App(id) if id.starts_with('{') => PinKeys { aumid: None, exe: Some(expand_known_folder(&id, known_folder)) },
-        PinTarget::App(id) => PinKeys { aumid: Some(id), exe: None },
+        PinTarget::App(id) => { let exe = if id.contains('!') { None } else { program_of_app(&id) }; PinKeys { aumid: Some(id), exe } },
         PinTarget::Path(p) if p.to_lowercase().ends_with(".lnk") => link_keys(&p),
         PinTarget::Path(p) => PinKeys { aumid: None, exe: Some(p) },
     }

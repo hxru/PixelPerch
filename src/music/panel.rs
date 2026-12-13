@@ -649,6 +649,11 @@ impl Panel for MusicPanel {
         (!text.is_empty()).then(|| text.to_string())
     }
 
+    fn compact_track(&self) -> Option<(String, String)> {
+        let s = self.snap.as_ref().filter(|s| s.playing)?;
+        Some((s.title.clone(), s.artist.clone()))
+    }
+
     fn compact_lyric_width(&self) -> Option<f32> {
         let s = self.snap.as_ref().filter(|s| s.playing)?;
         let lines = self.lines_for(&(s.title.clone(), s.artist.clone()))?;

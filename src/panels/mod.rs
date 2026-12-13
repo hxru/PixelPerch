@@ -202,6 +202,7 @@ pub trait Panel {
     }
     /// Custom compact lyrics reuse the music panel's existing cache.
     fn compact_lyric(&self, _now: u64) -> Option<String> { None }
+    fn compact_track(&self) -> Option<(String, String)> { None }
     fn compact_lyric_width(&self) -> Option<f32> { None }
     fn on_config(&mut self, _ctx: &mut Ctx) {}
 

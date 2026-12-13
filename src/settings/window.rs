@@ -515,6 +515,7 @@ impl Win {
                     }
                 }
             }
+            Hit::Toggle("custom", "dock_background", on) => self.write_all("custom", &[("dock_transparent", "false"), ("dock_background", if on { "true" } else { "false" })]),
             Hit::Toggle(t, k, on) => self.write(t, k, &on.to_string()),
             Hit::Choice(t, k, v) => self.write(t, k, &toml_string(v)),
             Hit::Panel(name, on) => {
@@ -541,7 +542,7 @@ impl Win {
             Hit::Project => shell_open(crate::update::PAGE),
             Hit::CustomProject => shell_open(crate::update::CUSTOM_PROJECT),
             Hit::UpstreamReleases => shell_open(crate::update::UPSTREAM_RELEASES),
-            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200"), ("jump_lists", "false"), ("live_lyrics", "false"), ("lyrics_max_width", "350"), ("lyrics_animation", "\"fade\"")]),
+            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_background", "true"), ("icon_background", "true"), ("dock_opacity", "100"), ("dock_border", "true"), ("magnification", "false"), ("magnification_scale", "170"), ("magnification_range", "2"), ("magnification_ms", "200"), ("magnification_displace", "true"), ("smart_pill", "false"), ("smart_collapse_ms", "0"), ("smart_restore_ms", "200"), ("jump_lists", "false"), ("live_lyrics", "false"), ("lyrics_max_width", "350"), ("lyrics_animation", "\"fade\"")]),
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),
@@ -1233,7 +1234,7 @@ mod tests {
     fn custom_page_has_a_working_project_link() {
         let mut v = view("Custom Features", Pointer::default());
         let hits = drawn("settings-custom", &v);
-        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Toggle("custom", "dock_transparent", _))));
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Toggle("custom", "dock_background", _))));
         v.scroll = f32::MAX;
         v.clamp_scroll();
         let hits = drawn("settings-custom-bottom", &v);
