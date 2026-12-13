@@ -26,6 +26,7 @@ pub enum PopupKind {
     Timer { minutes: u32 },
     /// A reminder from the Calendar tab.
     Reminder { what: String, when: String },
+    SmartReminder { id: u64, title: String, detail: String },
     /// `aumid`: the app it came from, opened by a click (empty: unknown).
     Notification { app: String, title: String, aumid: String },
     /// Something the Tools tab has done (or couldn't do).
@@ -44,6 +45,7 @@ impl PopupKind {
             PopupKind::Error(_) => ERROR_MS,
             PopupKind::Timer { .. } => TIMER_MS,
             PopupKind::Reminder { .. } => REMINDER_MS,
+            PopupKind::SmartReminder { .. } => 30_000,
             PopupKind::Bluetooth { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
             _ => configured,
         }
@@ -53,7 +55,7 @@ impl PopupKind {
     pub fn size(&self) -> SizeClass {
         match self {
             PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Mic(_) | PopupKind::Caps(_) => SizeClass::Level,
-            PopupKind::Bluetooth { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => {
+            PopupKind::Bluetooth { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::SmartReminder { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => {
                 SizeClass::Popup
             },
         }
@@ -115,6 +117,15 @@ impl PopupQueue {
         self.showing.as_ref().map(|(k, _)| k)
     }
 
+    /// Dismiss only this reminder; preserve other popup types and their queue.
+    pub fn dismiss_smart(&mut self, id: u64, now: u64) {
+        let matches_id = |k: &PopupKind| matches!(k, PopupKind::SmartReminder { id: i, .. } if *i == id);
+        self.waiting.retain(|(k, _)| !matches_id(k));
+        if self.showing.as_ref().is_some_and(|(k, _)| matches_id(k)) {
+            self.showing = self.waiting.pop_front().map(|(k, d)| (k, now + d));
+        }
+    }
+
     /// When the showing popup ends (for arming a one-shot timer).
     pub fn deadline(&self) -> Option<u64> {
         self.showing.as_ref().map(|(_, d)| *d)
@@ -171,6 +182,7 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
         }
         PopupKind::Error(msg) => ('\u{E783}', tr("Settings error").into(), msg.clone(), None),
         PopupKind::Timer { minutes } => ('\u{E916}', tr("Time's up").into(), trf("Your {} minute timer", &[minutes]), None),
+        PopupKind::SmartReminder { title, detail, .. } => ('\u{EA8F}', title.clone(), detail.clone(), None),
         PopupKind::Reminder { what, when } => ('\u{E787}', what.clone(), when.clone(), None),
         PopupKind::Notification { app, title, .. } => ('\u{EA8F}', app.clone(), title.clone(), None),
         PopupKind::Note { glyph, title, detail } => (*glyph, title.clone(), detail.clone(), None),

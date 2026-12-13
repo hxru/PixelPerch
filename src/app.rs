@@ -86,6 +86,7 @@ const TIMER_KEYS: usize = 10;
 /// A second look at the work area: Windows can finish moving it a little later.
 const TIMER_AREA: usize = 13;
 const TIMER_LYRICS: usize = 14;
+const TIMER_REMINDERS: usize = 15;
 const LYRIC_TRANSITION_MS: u64 = 180;
 const AREA_AGAIN_MS: u32 = 400;
 /// Room between a bar along the top and the island below it (DIP): more
@@ -250,6 +251,7 @@ fn make_panel(id: PanelId, tx: &EventSender) -> Box<dyn Panel> {
         PanelId::Clipboard => Box::new(crate::clipboard::panel::ClipPanel::new()),
         PanelId::Notifications => Box::new(crate::notifications::panel::NotifPanel::new(tx)),
         PanelId::Controls => Box::new(crate::controls::panel::ControlsPanel::new()),
+        PanelId::Reminders => Box::new(crate::reminders::ReminderPanel::default()),
     }
 }
 
@@ -392,6 +394,7 @@ impl App {
             log::debug(&format!("clipboard listener failed: {e}"));
         }
         app.apply_autostart();
+        unsafe { SetTimer(Some(hwnd), TIMER_REMINDERS, 1000, None); }
         app.look_at_wallpaper(false);
         match update::finish() {
             Some(Finished::New) => app.note(GLYPH_UPDATE, tr("Updated"), &trf("This is PixelPerch {}", &[&env!("CARGO_PKG_VERSION")])),
@@ -619,6 +622,23 @@ impl App {
         unsafe { GetTickCount64() }
     }
 
+    fn tick_reminders(&mut self) {
+        let due = crate::reminders::has_due();
+        let screen = self.monitor.rect;
+        let full = due && foreground::screen_state(&foreground::app_windows(screen), screen).0;
+        let enabled = !self.paused && self.presence != Presence::Hidden && !full;
+        let current = self.popups.current(Self::now_ms()).cloned();
+        if let Some(PopupKind::SmartReminder { id, .. }) = current.as_ref() {
+            if !enabled || !crate::reminders::is_due(*id) {
+                self.popups.dismiss_smart(*id, Self::now_ms());
+                if self.presence != Presence::Hidden && self.size != SizeClass::Expanded { self.show_current_popup(); }
+            }
+        }
+        let can_show = enabled && self.size != SizeClass::Expanded && self.popups.current(Self::now_ms()).is_none();
+        if let Some(k) = crate::reminders::tick(enabled, can_show) { self.push_popup(k); }
+        if self.size == SizeClass::Expanded && self.panels[self.active].id() == PanelId::Reminders { self.redraw(); }
+    }
+
     /// Queues a popup and shows it unless the island is open, hidden or paused.
     fn push_popup(&mut self, k: PopupKind) {
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
@@ -651,7 +671,7 @@ impl App {
         let current = self.popups.current(now).cloned();
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
-        let clickable = app_of_popup(current.as_ref()).is_some();
+        let clickable = app_of_popup(current.as_ref()).is_some() || matches!(current.as_ref(), Some(PopupKind::SmartReminder { .. }));
         let showing = current.as_ref().map(PopupKind::size);
         if self.size != SizeClass::Expanded {
             overlay::set_click_through(self.hwnd(), !clickable);
@@ -978,6 +998,8 @@ impl App {
                             let x = art.x + art.w + 3.0;
                             let right = full.x + full.w - LIVE_PAD - LIVE_BARS_W - 8.0;
                             popup::draw(p, RectF { x, y: 0.0, w: right - x, h: full.h }, k);
+                        } else if let PopupKind::SmartReminder { id, title, detail } = k {
+                            crate::reminders::draw_popup(p, full, *id, title, detail, &mut hits);
                         } else {
                             popup::draw(p, full, k);
                         }
@@ -1641,6 +1663,7 @@ impl App {
             }
             return;
         }
+        if matches!(self.popups.current(now), Some(PopupKind::SmartReminder { .. })) && self.size.is_popup() { return; }
         let smart = self.presence == Presence::Smart && !self.size.is_popup();
         if smart {
             let inside_pill = self.smart_hover_zone().contains(pt.x, pt.y);
@@ -2102,6 +2125,20 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP if self.size.is_popup() => {
+                if let Some(PopupKind::SmartReminder { id, .. }) = self.popups.current(Self::now_ms()).cloned() {
+                    let (x,y) = self.dip_from_lparam(lparam);
+                    if let Some(hit) = hit_test(&self.hits, x, y).cloned() {
+                        if let Action::Reminder(a) = hit.action {
+                            crate::reminders::popup_action(a);
+                            if !crate::reminders::is_due(id) {
+                                self.popups.dismiss_smart(id, Self::now_ms());
+                                self.dwell.block_until_leave();
+                                self.show_current_popup();
+                            } else { self.redraw(); }
+                        }
+                    }
+                    return Some(LRESULT(0));
+                }
                 if let Some(id) = app_of_popup(self.popups.current(Self::now_ms())).map(str::to_owned) {
                     // Checked and opened as a shell item, never as a command line.
                     crate::taskbar::pins::launch_app(&id);
@@ -2174,6 +2211,10 @@ impl App {
                 }
                 let (x, y) = self.island_px(lparam);
                 self.on_click(x, y);
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_REMINDERS => {
+                self.tick_reminders();
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_LYRICS => {

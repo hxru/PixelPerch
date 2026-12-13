@@ -31,6 +31,7 @@ mod popups;
 mod presence;
 mod preview;
 mod render;
+mod reminders;
 mod screentime;
 mod search;
 mod taskmgr;
