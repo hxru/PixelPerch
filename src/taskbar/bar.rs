@@ -242,6 +242,7 @@ pub struct Bar {
     thick: f32,
     /// How large the app icons are, as far as the thickness allows.
     icons: f32,
+    show_border: bool,
     gap: f32,
     /// The edge a notch dock hangs from; `None` for an island.
     hang: Option<Edge>,
@@ -392,6 +393,7 @@ impl Bar {
             side,
             thick,
             icons: icon_scale(cfg.icon_scale(), thick),
+            show_border: true,
             gap,
             hang,
             full: cfg.width == crate::config::BarWidth::Full,
@@ -661,6 +663,13 @@ impl Bar {
         self.visual.set_shape(size_of_rect(dock), offset_in(dock, window), r, self.hang, sh, false)
     }
 
+    /// Apply dock-only appearance without changing the shared island theme.
+    pub fn set_appearance(&mut self, theme: &Theme, custom: &crate::config::CustomCfg) -> Result<()> {
+        self.show_border = custom.show_dock_border();
+        self.visual.set_theme(theme)?;
+        self.visual.set_background_opacity(custom.background_opacity())
+    }
+
     /// Paints the last scene again, where everything already is.
     pub fn repaint(&self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
         let (Some(scene), Some(dock)) = (&self.scene, self.dock) else { return };
@@ -673,7 +682,7 @@ impl Bar {
             w: dock.width() as f32 / s - 2.0 * dx,
             h: dock.height() as f32 / s - 2.0 * dy,
         };
-        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons };
+        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
@@ -844,6 +853,7 @@ struct Look<'a> {
     hair: f32,
     /// The icon size chosen (see `icon_scale`).
     icons: f32,
+    show_border: bool,
 }
 
 impl Look<'_> {
@@ -859,7 +869,9 @@ fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look
     // The glass catches the light on the side facing the middle of the
     // screen; the light follows the corners round and dies away there.
     let (lit, dark) = (rim_point(body, 0.0, 0.0, side), rim_point(body, DOCK_RADIUS, 0.0, side));
-    p.fading_stroke(&rim_path(body, DOCK_RADIUS, hair / 2.0, side), hair, RIM, lit, dark);
+    if look.show_border {
+        p.fading_stroke(&rim_path(body, DOCK_RADIUS, hair / 2.0, side), hair, RIM, lit, dark);
+    }
     windows_logo(p, parts.start, logo_colours(scene.start_logo, scene.accent), look.zoom(parts.start));
     if let Some(cell) = parts.search {
         p.icon(GLYPH_SEARCH, cell, SEARCH_ICON * look.zoom(cell), theme.text);
@@ -1353,7 +1365,7 @@ mod tests {
                 desktop: true,
                 desktop_line: true,
             };
-            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0 };
+            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, show_border: true };
             paint(p, &parts, RectF { x: 0.0, y: h - thick, w, h: thick }, &scene, &look);
         });
     }

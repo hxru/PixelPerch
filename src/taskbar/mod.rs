@@ -232,6 +232,7 @@ struct Host {
     /// Resolved once per start, before Windows' bar is hidden.
     side: Side,
     cfg: TaskbarCfg,
+    custom: crate::config::CustomCfg,
     theme: Theme,
     dev: RenderDevice,
     tx: EventSender,
@@ -363,6 +364,7 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
     {
         let pins_changed = h.cfg.pinned != cfg.taskbar.pinned;
         h.cfg = cfg.taskbar.clone();
+        h.custom = cfg.custom.clone();
         PACE.with(|p| p.set(h.cfg.speed.pace()));
         h.bars.iter_mut().for_each(|b| b.visual.set_pace(h.cfg.speed.pace()));
         if pins_changed {
@@ -489,6 +491,7 @@ impl Host {
             mode,
             side: geometry::resolve_side(cfg.taskbar.edge, explorer::windows_side()),
             cfg: cfg.taskbar.clone(),
+            custom: cfg.custom.clone(),
             theme: cfg.active_theme().clone(),
             dev: dev.clone(),
             tx: tx.clone(),
@@ -608,7 +611,7 @@ impl Host {
         for m in mons {
             match Bar::new(&self.dev, &m, &self.cfg, self.side) {
                 Ok(mut b) => {
-                    if let Err(e) = b.visual.set_theme(&self.theme) {
+                    if let Err(e) = b.set_appearance(&self.theme, &self.custom) {
                         log::debug(&format!("taskbar theme failed: {e}"));
                     }
                     self.bars.push(b);
@@ -721,7 +724,7 @@ impl Host {
     fn set_theme(&mut self, t: &Theme) {
         self.theme = t.clone();
         for b in &mut self.bars {
-            if let Err(e) = b.visual.set_theme(t) {
+            if let Err(e) = b.set_appearance(t, &self.custom) {
                 log::debug(&format!("taskbar theme failed: {e}"));
             }
         }

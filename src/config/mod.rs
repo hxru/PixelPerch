@@ -741,10 +741,51 @@ impl Default for ScreenshotsCfg {
     }
 }
 
+/// Preferences exclusive to the hxru custom edition.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomCfg {
+    pub dock_transparent: bool,
+    pub dock_opacity: u32,
+    pub dock_border: bool,
+}
+
+impl Default for CustomCfg {
+    fn default() -> Self {
+        Self { dock_transparent: false, dock_opacity: 100, dock_border: true }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_dock_preferences_keep_original_defaults_and_override_opacity() {
+    let c = parse("").unwrap().custom;
+    assert_eq!(c.background_opacity(), 1.0);
+    assert!(c.show_dock_border());
+    let c = parse("[custom]\ndock_transparent = true\ndock_opacity = 45\n").unwrap().custom;
+    assert_eq!(c.background_opacity(), 0.0);
+    assert!(!c.show_dock_border());
+    let c = parse("[custom]\ndock_opacity = 45\ndock_border = false\n").unwrap().custom;
+    assert_eq!(c.background_opacity(), 0.45);
+    assert!(!c.show_dock_border());
+    assert_eq!(CustomCfg { dock_opacity: 999, ..CustomCfg::default() }.background_opacity(), 1.0);
+}
+
+impl CustomCfg {
+    pub fn background_opacity(&self) -> f32 {
+        if self.dock_transparent { 0.0 } else { self.dock_opacity.min(100) as f32 / 100.0 }
+    }
+
+    pub fn show_dock_border(&self) -> bool {
+        self.dock_border && self.background_opacity() > 0.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub general: General,
+    pub custom: CustomCfg,
     pub island: IslandCfg,
     pub theme: String,
     pub themes: BTreeMap<String, Theme>,
@@ -771,6 +812,7 @@ impl Default for Config {
     fn default() -> Self {
         let mut c = Self {
             general: General::default(),
+            custom: CustomCfg::default(),
             island: IslandCfg::default(),
             theme: "glass".into(),
             themes: BTreeMap::new(),

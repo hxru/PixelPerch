@@ -280,6 +280,16 @@ impl IslandVisual {
         Ok(())
     }
 
+    /// Change only the background layers, leaving icons and hover feedback intact.
+    pub fn set_background_opacity(&self, opacity: f32) -> Result<()> {
+        let opacity = opacity.clamp(0.0, 1.0);
+        for layer in [&self.backdrop, &self.tint] {
+            layer.SetOpacity(opacity)?;
+            layer.SetIsVisible(opacity > 0.0)?;
+        }
+        self.shoulders.set_background_opacity(opacity)
+    }
+
     /// Shows or hides the whole island (fullscreen apps, tray "Pause").
     pub fn set_visible(&self, visible: bool) -> Result<()> {
         self.root.SetIsVisible(visible)

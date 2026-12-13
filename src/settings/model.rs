@@ -543,7 +543,10 @@ fn custom_page() -> Page {
         subtitle: "Personalize PixelPerch with hxru's custom features",
         colour: Rgba(0x82, 0x6C, 0xE8, 0xFF),
         rows: vec![
-            row("Dock Appearance", "Transparent background and opacity — coming soon", Control::CustomInfo),
+            row("Transparent background", "Hide the dock glass; keep the icons", toggle("custom", "dock_transparent", |c| c.custom.dock_transparent)),
+            row("Background opacity", "", slider("custom", "dock_opacity", 0.0, 100.0, 5.0, "%", |c| c.custom.dock_opacity.min(100) as f32)),
+            row("Show border", "Show the dock rim when the background is visible", toggle("custom", "dock_border", |c| c.custom.dock_border)),
+            row("Dock Animation", "Custom magnification — coming soon", Control::CustomInfo).apart(),
             row("Smart Pill", "Collapse on hover and restore on mouse leave — coming soon", Control::CustomInfo),
             row("Windows Integration", "Application Jump Lists — coming soon", Control::CustomInfo),
             row("Live Lyrics Island", "Synced lyrics in the closed notch — coming soon", Control::CustomInfo),

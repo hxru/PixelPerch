@@ -101,6 +101,7 @@ enum Hit {
     OpenConfig,
     Project,
     CustomProject,
+    ResetCustom,
     Support,
     CheckUpdate,
     InstallUpdate,
@@ -538,6 +539,7 @@ impl Win {
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
             Hit::CustomProject => shell_open("https://github.com/hxru66/PixelPerch"),
+            Hit::ResetCustom => self.write_all("custom", &[("dock_transparent", "false"), ("dock_opacity", "100"), ("dock_border", "true")]),
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),
@@ -857,8 +859,7 @@ impl View {
                 p.text(row.label, RectF { y: r.y + 12.0, h: 22.0, ..r }, &credit);
                 p.text("Custom Edition · development build", RectF { y: r.y + 36.0, h: 18.0, ..r }, &small);
                 p.text("Based on PixelPerch by Rover1218", RectF { y: r.y + 55.0, h: 18.0, ..r }, &small);
-                let button = widgets::button(p, &self.ptr, r.x + INSET, r.y + 82.0, "Custom project");
-                hits.push((button, Hit::CustomProject));
+                draw_buttons(p, &self.ptr, r.x + INSET, r.y + 82.0, [("Custom project", Hit::CustomProject), ("Reset custom settings", Hit::ResetCustom)], hits);
             }
             Control::Language => self.draw_languages(p, r, hits),
             Control::Calendars => {
@@ -1227,8 +1228,14 @@ mod tests {
 
     #[test]
     fn custom_page_has_a_working_project_link() {
-        let hits = drawn("settings-custom", &view("Custom Features", Pointer::default()));
+        let mut v = view("Custom Features", Pointer::default());
+        let hits = drawn("settings-custom", &v);
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Toggle("custom", "dock_transparent", _))));
+        v.scroll = f32::MAX;
+        v.clamp_scroll();
+        let hits = drawn("settings-custom-bottom", &v);
         assert!(hits.iter().any(|(_, h)| matches!(h, Hit::CustomProject)));
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::ResetCustom)));
     }
 
     #[test]

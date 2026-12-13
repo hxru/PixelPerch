@@ -157,6 +157,17 @@ impl Shoulders {
         Ok(())
     }
 
+    /// Fade the glass pieces without interfering with geometry animations.
+    pub fn set_background_opacity(&self, opacity: f32) -> Result<()> {
+        for p in &self.pieces {
+            for layer in [&p.backdrop, &p.tint] {
+                layer.SetOpacity(opacity)?;
+                layer.SetIsVisible(opacity > 0.0)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Shows shoulders `s` px wide for a notch on `edge` (0 hides them).
     /// They track the island's animated offset and size through expression
     /// animations.
