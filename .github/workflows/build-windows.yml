@@ -23,10 +23,37 @@ jobs:
         run: cargo test --locked --quiet
       - name: Build Windows x64
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      # Keep the compiler output as the setup image. The portable artifact
+      # is the app image, just as setup::identity::belonging produces it.
+      - name: Prepare portable app identity
+        shell: pwsh
+        run: |
+          $source = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/pixelperch.exe').Path
+          $bytes = [System.IO.File]::ReadAllBytes($source)
+          $ascii = [System.Text.Encoding]::ASCII
+          $prefix = 'packageName="PixelPerch.'
+          $setup = $prefix + 'SetupApp"'
+          $app = $prefix + 'Personal"'
+          $text = $ascii.GetString($bytes)
+          $matches = [regex]::Matches($text, [regex]::Escape($setup) + '|' + [regex]::Escape($app))
+          if ($matches.Count -ne 1 -or $matches[0].Value -cne $setup) {
+            throw 'Expected exactly one setup package identity in the compiled EXE.'
+          }
+          $replacement = $ascii.GetBytes('Personal')
+          [Array]::Copy($replacement, 0, $bytes, ($matches[0].Index + $prefix.Length), $replacement.Length)
+          $out = Join-Path $PWD.Path 'dist/portable'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $exe = Join-Path $out 'pixelperch.exe'
+          [System.IO.File]::WriteAllBytes($exe, $bytes)
+          $verified = $ascii.GetString([System.IO.File]::ReadAllBytes($exe))
+          if ([regex]::Matches($verified, [regex]::Escape($app)).Count -ne 1 -or $verified.Contains($setup)) {
+            throw 'Portable EXE package identity verification failed.'
+          }
+          Write-Host 'Verified portable package identity: PixelPerch.Personal'
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
           name: PixelPerch-Windows-x64
-          path: target/x86_64-pc-windows-msvc/release/pixelperch.exe
+          path: dist/portable/pixelperch.exe
           if-no-files-found: error
           retention-days: 14
