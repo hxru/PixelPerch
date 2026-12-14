@@ -1044,9 +1044,9 @@ impl Host {
                 }
                 None=>b.lens.on=false,
             }
-            if was!=b.lens.on || (b.lens.on&&(old_target-b.lens_target).abs()>0.01){
-                if was!=b.lens.on{b.start_lens_clock();}
-                unsafe{SetTimer(Some(b.hwnd),TIMER_LENS,lens::FRAME_MS,None);}
+            if (was!=b.lens.on || (b.lens.on&&(old_target-b.lens_target).abs()>0.01)) && !b.lens_timer_running {
+                b.start_lens_clock();
+                b.lens_timer_running=unsafe{SetTimer(Some(b.hwnd),TIMER_LENS,lens::FRAME_MS,None)}!=0;
             }
             return;
         }
@@ -1078,8 +1078,9 @@ impl Host {
                 self.bars[i].lens = l;
                 self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
             }
-            None => unsafe {
-                let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LENS);
+            None => {
+                self.bars[i].lens_timer_running=false;
+                unsafe{let _=KillTimer(Some(self.bars[i].hwnd),TIMER_LENS);}
             },
         }
     }
@@ -1210,7 +1211,7 @@ impl Host {
             // The end of a drag isn't a click.
             WM_LBUTTONUP if self.end_press() => {self.click_lock=None;self.click_canceled=false;}
             WM_CAPTURECHANGED => {
-                self.click_lock=None;
+                if self.click_lock.take().is_some(){self.click_canceled=true;}
                 self.end_press();
             }
             WM_TIMER if wp.0 == TIMER_LOOK => self.on_look_timer(hwnd),

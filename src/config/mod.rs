@@ -805,6 +805,15 @@ impl Default for CustomCfg {
 
 #[cfg(test)]
 #[test]
+fn legacy_magnification_preferences_still_load(){
+    let c=parse("[custom]\nmagnification = true\nmagnification_ms = 150\nmagnification_displace = false\nmagnification_stable = false\ndock_icon_spacing = 6\n").unwrap().custom;
+    assert!(c.magnification);
+    assert_eq!(c.dock_icon_spacing,6);
+    assert_eq!(c.magnification_spring_ms,85);
+}
+
+#[cfg(test)]
+#[test]
 fn custom_dock_preferences_keep_original_defaults_and_override_opacity() {
     let c = parse("").unwrap().custom;
     assert_eq!(c.background_opacity(), 1.0);

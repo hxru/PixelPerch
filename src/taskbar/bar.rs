@@ -221,6 +221,7 @@ pub struct Bar {
     pub lens_target: f32,
     spring_velocity:f32,
     spring_clock:Instant,
+    pub lens_timer_running:bool,
     icon_motion:Option<IconMotion>,
     /// What was last drawn, to draw again as the icons grow.
     scene: Option<BarScene>,
@@ -396,6 +397,7 @@ impl Bar {
             lens_target: 0.0,
             spring_velocity:0.0,
             spring_clock:Instant::now(),
+            lens_timer_running:false,
             icon_motion:None,
             scene: None,
             area,
@@ -816,7 +818,7 @@ impl Bar {
             layer.Children()?.RemoveAll()?;
             if !self.lens_style.enabled{return Ok(None);}
             let Some(scene)=&self.scene else{return Ok(None);};
-            IconMotion::new(layer,dev,text,theme,scene,self.monitor.scale,self.icons,self.parts.tasks.len(),self.lens_style.duration,self.lens.strength).map(Some)
+            IconMotion::new(layer,dev,text,theme,scene,self.monitor.scale,self.icons,self.parts.tasks.len(),self.lens_style.duration,self.lens.strength,self.lens.on).map(Some)
         })();
         match result{Ok(m)=>self.icon_motion=m,Err(e)=>{let _=layer.Children().and_then(|c|c.RemoveAll());self.icon_motion=None;log::debug(&format!("dock icon compositor fallback: {e}"));}}
     }
@@ -836,7 +838,10 @@ impl Bar {
         let mut lens = self.lens;
         if self.lens_style.enabled { lens.at -= (if self.side.is_vertical() { self.rect.top - self.monitor.rect.top } else { self.rect.left - self.monitor.rect.left }) as f32 / s; }
         let look = Look { theme, side: self.side, lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, icon_background: self.icon_background, style: self.lens_style };
-        let separate=self.icon_motion.as_ref().is_some_and(|m|m.update(&self.parts,&look,s,self.lens.on,self.lens.strength).is_ok());
+        let separate=self.icon_motion.as_ref().is_some_and(|m|match m.update(&self.parts,&look,s,self.lens.on,self.lens.strength){
+            Ok(())=>true,
+            Err(e)=>{log::debug(&format!("dock icon motion fallback: {e}"));false}
+        });
         let _=self.visual.dock_icon_layer().SetIsVisible(separate);
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint_layers(p, &self.parts, body, scene, &look,!separate));
         if let Err(e) = res {
@@ -1016,7 +1021,7 @@ struct MotionIcon { hit:BarHit, sprite:SpriteVisual, props:CompositionPropertySe
 struct IconMotion { nodes:Vec<MotionIcon>, influence:CompositionPropertySet, compositor:windows::UI::Composition::Compositor, period:f32, on:Cell<bool> }
 
 impl IconMotion{
-    fn new(layer:&windows::UI::Composition::ContainerVisual,dev:&RenderDevice,text:&TextCache,theme:&Theme,scene:&BarScene,s:f32,icons:f32,shown:usize,period:f32,strength:f32)->Result<Self>{
+    fn new(layer:&windows::UI::Composition::ContainerVisual,dev:&RenderDevice,text:&TextCache,theme:&Theme,scene:&BarScene,s:f32,icons:f32,shown:usize,period:f32,strength:f32,on:bool)->Result<Self>{
         let c=&dev.compositor;
         let influence=c.CreatePropertySet()?;
         influence.InsertScalar(&HSTRING::from("zoom"),strength.clamp(0.0,1.0))?;
@@ -1056,9 +1061,11 @@ impl IconMotion{
             layer.Children()?.InsertAtTop(&sprite)?;
             nodes.push(MotionIcon{hit,sprite,props,size});
         }
-        Ok(Self{nodes,influence,compositor:c.clone(),period,on:Cell::new(strength>0.0)})
+        let motion=Self{nodes,influence,compositor:c.clone(),period,on:Cell::new(!on)};
+        motion.set_influence(on)?;
+        Ok(motion)
     }
-    fn update(&self,parts:&DockParts,look:&Look,s:f32,on:bool,strength:f32)->Result<()>{
+    fn set_influence(&self,on:bool)->Result<()>{
         if self.on.get()!=on{
             let a=self.compositor.CreateSpringScalarAnimation()?;
             a.SetDampingRatio(0.72)?;
@@ -1067,6 +1074,10 @@ impl IconMotion{
             self.influence.StartAnimation(&HSTRING::from("zoom"),&a)?;
             self.on.set(on);
         }
+        Ok(())
+    }
+    fn update(&self,parts:&DockParts,look:&Look,s:f32,on:bool,strength:f32)->Result<()>{
+        self.set_influence(on)?;
         for n in &self.nodes{
             let r=match n.hit{BarHit::Start=>Some(parts.start),BarHit::Search=>parts.search,BarHit::Task(i)=>parts.tasks.get(i).copied(),_=>None};
             let Some(r)=r else{n.sprite.SetIsVisible(false)?;continue;};
