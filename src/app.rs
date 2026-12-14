@@ -891,10 +891,11 @@ impl App {
         island
     }
 
-    fn island_frame_for(&self,area:RectI,size:SizeClass)->RectI{
+    fn island_frame_for(&self,area:RectI,_size:SizeClass)->RectI{
         let mut island=self.cfg.current.island.clone();
-        // Expanded controls should not catch input across a monitor-wide lyric frame.
-        island.collapsed_w=if matches!(size,SizeClass::Collapsed|SizeClass::Slim){self.lyrics_limit()}else{self.manual_lyrics_limit()};
+        // Keep the HWND origin identical across lyric resizing and menu transitions.
+        // Changing the frame and compositor offset on separate frames causes jumps.
+        island.collapsed_w=self.lyrics_limit();
         frame_rect(area,self.monitor.scale,&island)
     }
     fn island_frame(&self,area:RectI)->RectI{self.island_frame_for(area,self.size)}
@@ -1987,6 +1988,13 @@ impl App {
     /// Returns `Some` when the message was fully handled.
     pub fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
+            // The stable adaptive frame is wider than the expanded menu. Do not
+            // intercept input in its invisible margins.
+            windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST if self.adaptive_lyrics() && self.size==SizeClass::Expanded => {
+                let x=(lparam.0 & 0xFFFF) as i16 as i32;
+                let y=((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                if !self.target_rect.contains(x,y) { Some(LRESULT(-1)) } else { None }
+            }
             WM_APP_EVENT => {
                 while let Ok(e) = self.rx.try_recv() {
                     self.on_event(e);
