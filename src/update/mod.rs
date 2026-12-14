@@ -14,7 +14,7 @@ pub const PAGE: &str = "https://github.com/Rover1218/PixelPerch";
 pub const SPONSOR: &str = "https://github.com/sponsors/Rover1218";
 pub const UPSTREAM_RELEASES: &str = "https://github.com/Rover1218/PixelPerch/releases";
 pub const CUSTOM_PROJECT: &str = "https://github.com/hxru/PixelPerch";
-pub const CUSTOM_VERSION: &str = "1.0.7-preview.7";
+pub const CUSTOM_VERSION: &str = "1.0.7-preview.8";
 pub const UPSTREAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Only a verified numeric upstream release can select a release page.

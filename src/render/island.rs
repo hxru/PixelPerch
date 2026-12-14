@@ -44,6 +44,7 @@ pub struct IslandVisual {
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     content: SpriteVisual,
+    dock_icons: ContainerVisual,
     /// The glass highlight under the hovered taskbar icon.
     hl: SpriteVisual,
     hl_geo: CompositionRoundedRectangleGeometry,
@@ -183,6 +184,8 @@ impl IslandVisual {
         kids.InsertAtTop(&backdrop)?;
         kids.InsertAtTop(&tint)?;
         kids.InsertAtTop(&hl_layer)?;
+        let dock_icons=c.CreateContainerVisual()?;
+        kids.InsertAtTop(&dock_icons)?;
         kids.InsertAtTop(&content)?;
         let bars = c.CreateContainerVisual()?;
         bars.SetIsVisible(false)?;
@@ -205,6 +208,7 @@ impl IslandVisual {
         pin.SetReferenceParameter(&HSTRING::from("anchor"), &anchor)?;
         content.StartAnimation(&HSTRING::from("Offset"), &pin)?;
         hl_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
+        dock_icons.StartAnimation(&HSTRING::from("Offset"), &pin)?;
 
         Ok(Self {
             _target: target,
@@ -214,6 +218,7 @@ impl IslandVisual {
             backdrop,
             tint,
             content,
+            dock_icons,
             hl,
             hl_geo,
             hl_on: false,
@@ -500,6 +505,8 @@ impl IslandVisual {
         self.content.SetBrush(&brush)?;
         self.content.SetSize(Vector2 { x: w, y: h })
     }
+
+    pub fn dock_icon_layer(&self)->&ContainerVisual{&self.dock_icons}
 
     pub fn content_surface(&self) -> &CompositionDrawingSurface {
         &self.surface

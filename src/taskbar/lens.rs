@@ -28,13 +28,12 @@ pub struct Style {
     pub reach: f32,
     pub duration: f32,
     pub displace: bool,
-    pub stable: bool,
     pub spacing: f32,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self { enabled: false, growth: GROWTH, reach: REACH, duration: 120.0, displace: false, stable: true, spacing: 0.0 }
+        Self { enabled: false, growth: GROWTH, reach: REACH, duration: 120.0, displace: false, spacing: 0.0 }
     }
 }
 
@@ -43,10 +42,8 @@ impl Style {
         if !c.magnification { return Self { spacing:c.dock_icon_spacing.min(20) as f32, ..Self::default() }; }
         Self { enabled: true, growth: c.magnification_scale.clamp(100, 200) as f32 / 100.0 - 1.0,
             reach: c.magnification_range.clamp(1, 4) as f32,
-            duration: c.magnification_ms.clamp(50, 500) as f32, displace: c.magnification_displace, stable:c.magnification_stable, spacing:c.dock_icon_spacing.min(20) as f32 }
+            duration: c.magnification_spring_ms.clamp(50, 200) as f32, displace: true, spacing:c.dock_icon_spacing.min(20) as f32 }
     }
-
-    pub fn stable_active(self)->bool{self.enabled&&self.stable}
 
     pub fn rest_swell(self) -> f32 {
         if self.enabled { SWELL.max(30.0 * self.growth) } else { SWELL }
@@ -69,7 +66,8 @@ impl Lens {
             return 1.0;
         }
         let near = (d * std::f32::consts::FRAC_PI_2).cos();
-        1.0 + style.growth * self.eased() * near * near
+        let influence=if style.enabled{self.strength.clamp(0.0,1.0)}else{self.eased()};
+        1.0 + style.growth * influence * near * near
     }
 
     /// Starts and ends gently.
@@ -102,6 +100,23 @@ impl Lens {
     }
 }
 
+/// Mirror a damped spring for layout and hit testing. The envelope is
+/// bounded so that icons never exceed the space reserved for them.
+pub fn spring_step(x:f32,v:f32,target:f32,dt:f32,period_ms:f32)->(f32,f32){
+    let omega=2.0*std::f32::consts::PI/(period_ms.clamp(50.0,200.0)/1000.0);
+    let damping=0.72;
+    let wd=omega*(1.0_f32-damping*damping).sqrt();
+    let decay=damping*omega;
+    let displacement=x-target;
+    let b=(v+decay*displacement)/wd;
+    let dt=dt.clamp(0.0,0.05);
+    let (sn,cs)=(wd*dt).sin_cos();
+    let e=(-decay*dt).exp();
+    let next=target+e*(displacement*cs+b*sn);
+    let vel=e*(-displacement*wd*sn+b*wd*cs-decay*(displacement*cs+b*sn));
+    if !(0.0..=1.0).contains(&next)||(next-target).abs()<0.001&&vel.abs()<0.1{(target,0.0)}else{(next,vel)}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,8 +138,18 @@ mod tests {
         assert!((l.scale_with(0.0, 36.0, style) - 1.7).abs() < 1e-5);
         assert!(l.scale_with(72.0, 36.0, style) > 1.0);
         assert_eq!(l.scale_with(108.0, 36.0, style), 1.0);
-        assert!(style.pace(1.0) > 1.0);
+        assert_eq!(style.duration,85.0);
+        assert!(style.displace);
         assert_eq!(Style::from_config(&Default::default()), Style::default());
+    }
+
+    #[test]
+    fn spring_is_bounded_and_settles_after_reversal(){
+        for period in [50.0,85.0,200.0]{
+            let (mut x,mut v)=(0.0,0.0);
+            for i in 0..100{let target=if i<4{1.0}else{0.0};(x,v)=spring_step(x,v,target,0.015,period);assert!((0.0..=1.0).contains(&x));}
+            assert_eq!((x,v),(0.0,0.0));
+        }
     }
 
     #[test]

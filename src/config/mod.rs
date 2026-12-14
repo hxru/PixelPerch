@@ -782,7 +782,9 @@ pub struct CustomCfg {
     pub magnification: bool,
     pub magnification_scale: u32,
     pub magnification_range: u32,
+    // Legacy settings are still readable for existing configuration files.
     pub magnification_ms: u32,
+    pub magnification_spring_ms: u32,
     pub magnification_displace: bool,
     pub magnification_stable: bool,
     pub dock_icon_spacing: u32,
@@ -797,7 +799,7 @@ pub struct CustomCfg {
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
+        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, lyrics_max_width: 350, lyrics_animation: LyricAnimation::Fade }
     }
 }
 

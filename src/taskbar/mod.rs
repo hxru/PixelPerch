@@ -1033,18 +1033,20 @@ impl Host {
             return;
         }
         if b.lens_style.enabled {
-            let pending = b.next_lens(self.cfg.speed.pace()).is_some();
+            let was=b.lens.on;
+            let old_target=b.lens_target;
             match at {
-                Some(px) => {
-                    let origin = if b.side.is_vertical() { b.rect.top - b.monitor.rect.top } else { b.rect.left - b.monitor.rect.left };
-                    b.lens_target = if b.lens_style.stable_active(){b.lens_anchor.and_then(|h|b.rest_centre(h)).unwrap_or((px+origin)as f32/b.monitor.scale)}else{(px + origin) as f32 / b.monitor.scale};
-                    if b.lens.at_rest() { b.lens.at = b.lens_target; }
-                    b.lens.on = true;
+                Some(px)=>{
+                    let origin=if b.side.is_vertical(){b.rect.top-b.monitor.rect.top}else{b.rect.left-b.monitor.rect.left};
+                    b.lens_target=(px+origin) as f32/b.monitor.scale;
+                    if b.lens.at_rest(){b.lens.at=b.lens_target;}
+                    b.lens.on=true;
                 }
-                None => {b.lens.on = false;b.lens_anchor=None;},
+                None=>b.lens.on=false,
             }
-            if !pending && b.next_lens(self.cfg.speed.pace()).is_some() {
-                unsafe { SetTimer(Some(b.hwnd), TIMER_LENS, lens::FRAME_MS, None); }
+            if was!=b.lens.on || (b.lens.on&&(old_target-b.lens_target).abs()>0.01){
+                if was!=b.lens.on{b.start_lens_clock();}
+                unsafe{SetTimer(Some(b.hwnd),TIMER_LENS,lens::FRAME_MS,None);}
             }
             return;
         }
@@ -1069,7 +1071,7 @@ impl Host {
 
     fn on_lens_timer(&mut self, i: usize) {
         // Keep the visual and hit map still until a click completes or turns into a drag.
-        if self.click_lock.as_ref().is_some_and(|l|l.hwnd==self.bars[i].hwnd.0 as isize){return;}
+        if self.click_lock.as_ref().is_some_and(|l|l.hwnd==self.bars[i].hwnd.0 as isize){self.bars[i].start_lens_clock();return;}
         let out = self.bars[i].hiding.place() == Place::Out;
         match self.bars[i].next_lens(self.cfg.speed.pace()).filter(|_| out) {
             Some(l) => {
@@ -1236,21 +1238,20 @@ impl Host {
                 let hit=self.bars[i].hit(x,y);
                 self.click_canceled=false;
                 self.quick_was_open = matches!(hit, Some(BarHit::Battery | BarHit::Quick)) && quick::is_open();
-                self.click_lock=if self.bars[i].lens_style.stable_active(){hit.filter(|h|bar::is_app_hit(*h)).map(|hit|ClickLock{hwnd:hwnd.0 as isize,at:(x,y),hit,key:match hit{BarHit::Task(g)=>self.bar_groups(i).get(g).map(|v|v.key.clone()),_=>None}})}else{None};
+                self.click_lock=if self.bars[i].lens_style.enabled{hit.filter(|h|bar::is_app_hit(*h)).map(|hit|ClickLock{hwnd:hwnd.0 as isize,at:(x,y),hit,key:match hit{BarHit::Task(g)=>self.bar_groups(i).get(g).map(|v|v.key.clone()),_=>None}})}else{None};
                 self.on_press(i, x, y);
             }
             WM_MOUSEMOVE => {
                 let (x, y) = point(lp);
-                let stable=self.bars[i].lens_style.stable_active();
+                let stable=self.bars[i].lens_style.enabled;
                 let held=wp.0 & MK_LBUTTON.0 as usize != 0;
                 if !held {self.press=None;self.click_lock=None;self.click_canceled=false;}
                 if stable && held {
                     if self.on_drag(i,x,y){self.click_lock=None;self.move_lens(i,None);return Some(LRESULT(0));}
                     if self.click_lock.as_ref().is_some_and(|l|l.hwnd==hwnd.0 as isize){return Some(LRESULT(0));}
                 }
-                let hit=self.bars[i].stable_hover(x,y);
+                let hit=self.bars[i].hit(x,y);
                 let animate = !self.bars[i].lens_style.enabled || hit.is_some_and(bar::is_app_hit);
-                self.bars[i].lens_anchor=hit.filter(|h|bar::is_app_hit(*h));
                 self.move_lens(i, animate.then_some(if self.side.is_vertical() { y } else { x }));
                 if !stable && held && self.on_drag(i,x,y){return Some(LRESULT(0));}
                 self.set_hover(i,if stable{hit}else{self.bars[i].hit(x,y)});

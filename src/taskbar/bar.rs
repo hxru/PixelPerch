@@ -14,7 +14,12 @@ use std::sync::Once;
 
 use std::f32::consts::FRAC_PI_2;
 
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Vector2,Vector3};
+use windows::Foundation::{IReference,TimeSpan};
+use windows::UI::Composition::{CompositionPropertySet,CompositionStretch,SpriteVisual};
+use windows::core::HSTRING;
+use std::cell::Cell;
+use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
@@ -214,8 +219,9 @@ pub struct Bar {
     pub lens: Lens,
     pub lens_style: super::lens::Style,
     pub lens_target: f32,
-    pub lens_anchor: Option<BarHit>,
-    rest_centres: Vec<(BarHit,f32)>,
+    spring_velocity:f32,
+    spring_clock:Instant,
+    icon_motion:Option<IconMotion>,
     /// What was last drawn, to draw again as the icons grow.
     scene: Option<BarScene>,
     /// The strip the dock has along its edge (physical px).
@@ -388,8 +394,9 @@ impl Bar {
             lens: Lens::default(),
             lens_style: super::lens::Style::default(),
             lens_target: 0.0,
-            lens_anchor: None,
-            rest_centres: Vec::new(),
+            spring_velocity:0.0,
+            spring_clock:Instant::now(),
+            icon_motion:None,
             scene: None,
             area,
             appbar: None,
@@ -555,6 +562,7 @@ impl Bar {
     /// Off to where `hiding` says, coming from `was`.
     pub fn put_away(&mut self, was: Place) -> Result<()> {
         self.lens = Lens::default();
+        self.spring_velocity=0.0;
         if let Some(rest) = self.rest.filter(|r| self.dock.is_some_and(|d| d != *r)) {
             self.jump_to(rest)?;
         }
@@ -616,6 +624,7 @@ impl Bar {
         let hover = scene.hover;
         self.scene = Some(scene);
         self.lay_out();
+        self.prepare_icon_motion(dev,text,theme);
         self.repaint(dev, text, theme);
         self.show_hover(hover, theme);
     }
@@ -652,11 +661,6 @@ impl Bar {
         let room = if self.lens_style.enabled && self.lens_style.displace {
             (span - parts.len).max(0.0).min(button * self.lens_style.growth * (self.lens_style.reach + 1.0))
         } else { 0.0 };
-        // Resolve a hover to the unzoomed icon centre, not the moving cell.
-        let base_dock=self.dock_for(base_len,swell);
-        let base_parts=if self.full{stretch(&parts,span,vertical)}else{parts.clone()};
-        let base_origin=(if vertical{base_dock.top-self.monitor.rect.top}else{base_dock.left-self.monitor.rect.left}) as f32/s+self.shoulder();
-        self.rest_centres=hits_of(&base_parts).into_iter().filter(|(_,h)|is_app_hit(*h)).map(|(r,h)|(h,base_origin+along_centre(r,vertical))).collect();
         let parts = if room > 0.0 {
             let target = self.dock_for(base_len, swell);
             let origin = if vertical { target.top - self.monitor.rect.top } else { target.left - self.monitor.rect.left };
@@ -669,18 +673,8 @@ impl Bar {
             super::layout::magnified(&parts, room, vertical, self.lens, self.lens_style, origin)
         } else { parts };
         let parts = if self.full { stretch(&parts, span, vertical) } else { parts };
-        let mut dock = self.dock_for(parts.len, swell);
-        // Give a floating dock a little extra fixed capacity for anchoring.
-        // As its cells grow, keep the selected app near its original centre.
-        let capacity_room=if self.lens_style.stable_active(){room*2.0}else{room};
-        let capacity=self.dock_for((base_len+capacity_room).min(span),self.lens_style.rest_swell()+BUMP);
-        if self.lens_style.stable_active() && !self.full && room>0.0 && self.lens.strength>0.0 {
-            let origin=(if vertical{dock.top-self.monitor.rect.top}else{dock.left-self.monitor.rect.left}) as f32/s+self.shoulder();
-            let offsets:Vec<(f32,f32)>=hits_of(&parts).into_iter().filter_map(|(r,h)|self.rest_centre(h).map(|base|(base,base-origin-along_centre(r,vertical)))).collect();
-            let delta=(anchor_offset(&offsets,self.lens.at)*s).round() as i32;
-            if vertical{let d=delta.clamp(capacity.top-dock.top,(capacity.bottom-dock.bottom).max(capacity.top-dock.top));dock.top+=d;dock.bottom+=d;}
-            else{let d=delta.clamp(capacity.left-dock.left,(capacity.right-dock.right).max(capacity.left-dock.left));dock.left+=d;dock.right+=d;}
-        }
+        let dock = self.dock_for(parts.len, swell);
+        let capacity=self.dock_for((base_len+room).min(span),self.lens_style.rest_swell()+BUMP);
         let rest = self.dock_for(if self.lens_style.enabled { base_len } else { parts.len }, self.lens_style.rest_swell());
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
@@ -737,7 +731,10 @@ impl Bar {
         if style != self.lens_style {
             self.lens_style = style;
             self.lens = Lens::default();
-            self.lens_anchor=None;
+            self.spring_velocity=0.0;
+            self.spring_clock=Instant::now();
+            self.icon_motion=None;
+            self.visual.dock_icon_layer().Children()?.RemoveAll()?;
             self.place(dev)?;
         }
         self.icon_background = custom.icon_background;
@@ -789,39 +786,39 @@ impl Bar {
     }
 
     /// Ease the pointer's position too, using the existing dock timer.
-    pub fn rest_centre(&self,h:BarHit)->Option<f32>{self.rest_centres.iter().find(|(v,_)|*v==h).map(|(_,x)|*x)}
-
-    /// A small edge margin prevents jitter between adjacent animated cells.
-    pub fn stable_hover(&self,x:i32,y:i32)->Option<BarHit>{
-        let actual=self.hit(x,y);
-        if !self.lens_style.stable_active(){return actual;}
-        if actual.is_some_and(|h|!is_app_hit(h)){return actual;}
-        let s=self.monitor.scale;let x=x as f32/s;let y=y as f32/s;
+    /// In fluid mode, each neighbour owns half of the spacing gap.
+    fn gap_hit(&self,x:f32,y:f32)->Option<BarHit>{
+        if !self.lens_style.enabled||self.lens_style.spacing<=0.0{return None;}
         let vertical=self.side.is_vertical();
-        if let Some(h)=self.lens_anchor{
-            if let Some((r,_))=self.hits.iter().find(|(_,v)|*v==h){
-                if near_cell(*r,x,y,vertical,3.0){return Some(h);}
-            }
-        }
-        // Let zoom travel across the added gaps without flickering off.
-        // The real click hit test still excludes empty space.
-        if actual.is_none() && self.lens_style.spacing>0.0 {
-            let at=if vertical{y}else{x};
-            return self.hits.iter().filter(|(r,h)|is_app_hit(*h)&&near_cell(*r,x,y,vertical,self.lens_style.spacing/2.0+0.5))
-                .min_by(|(a,_),(b,_)|(along_centre(*a,vertical)-at).abs().total_cmp(&(along_centre(*b,vertical)-at).abs())).map(|(_,h)|*h);
-        }
-        actual
+        let at=if vertical{y}else{x};
+        self.hits.iter().filter(|(r,h)|is_app_hit(*h)&&near_cell(*r,x,y,vertical,self.lens_style.spacing/2.0))
+            .min_by(|(a,_),(b,_)|(along_centre(*a,vertical)-at).abs().total_cmp(&(along_centre(*b,vertical)-at).abs())).map(|(_,h)|*h)
     }
 
-    pub fn next_lens(&self, pace: f32) -> Option<Lens> {
-        let mut next = self.lens.step(self.lens_style.pace(pace)).unwrap_or(self.lens);
-        if self.lens_style.enabled && next.on {
-            let d = self.lens_target - next.at;
-            let rate=if self.lens_style.stable_active(){6.0}else{4.0};
-            let alpha = (rate * super::lens::FRAME_MS as f32 / self.lens_style.duration).clamp(0.08, 1.0);
-            next.at = if d.abs() <= 0.5 { self.lens_target } else { next.at + d * alpha };
-        }
-        (next != self.lens).then_some(next)
+    pub fn start_lens_clock(&mut self){self.spring_clock=Instant::now();}
+
+    pub fn next_lens(&mut self, pace: f32) -> Option<Lens> {
+        if !self.lens_style.enabled{return self.lens.step(pace);}
+        let now=Instant::now();
+        let dt=now.duration_since(self.spring_clock).as_secs_f32();
+        self.spring_clock=now;
+        let target=if self.lens.on{1.0}else{0.0};
+        let (strength,v)=super::lens::spring_step(self.lens.strength,self.spring_velocity,target,dt,self.lens_style.duration);
+        self.spring_velocity=v;
+        let next=Lens{at:if self.lens.on{self.lens_target}else{self.lens.at},strength,..self.lens};
+        (next!=self.lens).then_some(next)
+    }
+
+    // Icon surfaces are created on scene changes, never on pointer frames.
+    fn prepare_icon_motion(&mut self,dev:&RenderDevice,text:&TextCache,theme:&Theme){
+        let layer=self.visual.dock_icon_layer();
+        let result=(||->Result<Option<IconMotion>>{
+            layer.Children()?.RemoveAll()?;
+            if !self.lens_style.enabled{return Ok(None);}
+            let Some(scene)=&self.scene else{return Ok(None);};
+            IconMotion::new(layer,dev,text,theme,scene,self.monitor.scale,self.icons,self.parts.tasks.len(),self.lens_style.duration,self.lens.strength).map(Some)
+        })();
+        match result{Ok(m)=>self.icon_motion=m,Err(e)=>{let _=layer.Children().and_then(|c|c.RemoveAll());self.icon_motion=None;log::debug(&format!("dock icon compositor fallback: {e}"));}}
     }
 
     /// Paints the last scene again, where everything already is.
@@ -839,7 +836,9 @@ impl Bar {
         let mut lens = self.lens;
         if self.lens_style.enabled { lens.at -= (if self.side.is_vertical() { self.rect.top - self.monitor.rect.top } else { self.rect.left - self.monitor.rect.left }) as f32 / s; }
         let look = Look { theme, side: self.side, lens, hair: 1.0 / s, icons: self.icons, show_border: self.show_border, icon_background: self.icon_background, style: self.lens_style };
-        let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
+        let separate=self.icon_motion.as_ref().is_some_and(|m|m.update(&self.parts,&look,s,self.lens.on,self.lens.strength).is_ok());
+        let _=self.visual.dock_icon_layer().SetIsVisible(separate);
+        let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint_layers(p, &self.parts, body, scene, &look,!separate));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
         }
@@ -880,7 +879,8 @@ impl Bar {
     /// What is under a client point (physical px).
     pub fn hit(&self, x_px: i32, y_px: i32) -> Option<BarHit> {
         let s = self.monitor.scale;
-        hit_at(&self.hits, x_px as f32 / s, y_px as f32 / s)
+        let (x,y)=(x_px as f32/s,y_px as f32/s);
+        hit_at(&self.hits,x,y).or_else(||self.gap_hit(x,y))
     }
 
     /// Where a part is on screen (physical px).
@@ -979,18 +979,6 @@ fn near_cell(r:RectF,x:f32,y:f32,vertical:bool,margin:f32)->bool{
     if vertical{x>=r.x&&x<r.x+r.w&&y>=r.y-margin&&y<r.y+r.h+margin}
     else{x>=r.x-margin&&x<r.x+r.w+margin&&y>=r.y&&y<r.y+r.h}
 }
-// Interpolate the correction between adjacent original icon centres.
-// Moving to another icon must not instantly jerk the whole dock sideways.
-fn anchor_offset(points:&[(f32,f32)],at:f32)->f32{
-    let Some(&(first,offset))=points.first()else{return 0.0;};
-    if at<=first{return offset;}
-    for pair in points.windows(2){
-        let (a,x)=pair[0];let (b,y)=pair[1];
-        if at<=b{return x+(y-x)*((at-a)/(b-a).max(1.0)).clamp(0.0,1.0);}
-    }
-    points.last().map_or(0.0,|p|p.1)
-}
-
 fn hit_at(hits: &[(RectF, BarHit)], x: f32, y: f32) -> Option<BarHit> {
     hits.iter().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|(_, h)| *h)
 }
@@ -1022,6 +1010,77 @@ fn rim_point(body: RectF, depth: f32, along: f32, side: Side) -> Vector2 {
 }
 
 /// How the dock is drawn; `hair` is one physical pixel (DIP).
+/// Cached visual per app; native Composition evaluates its spring scale.
+/// The CPU hit map stays authoritative and bounds each icon's growth.
+struct MotionIcon { hit:BarHit, sprite:SpriteVisual, props:CompositionPropertySet, size:f32 }
+struct IconMotion { nodes:Vec<MotionIcon>, influence:CompositionPropertySet, compositor:windows::UI::Composition::Compositor, period:f32, on:Cell<bool> }
+
+impl IconMotion{
+    fn new(layer:&windows::UI::Composition::ContainerVisual,dev:&RenderDevice,text:&TextCache,theme:&Theme,scene:&BarScene,s:f32,icons:f32,shown:usize,period:f32,strength:f32)->Result<Self>{
+        let c=&dev.compositor;
+        let influence=c.CreatePropertySet()?;
+        influence.InsertScalar(&HSTRING::from("zoom"),strength.clamp(0.0,1.0))?;
+        let mut nodes=Vec::new();
+        let mut hits=vec![BarHit::Start];
+        if scene.search{hits.push(BarHit::Search);}
+        hits.extend((0..shown.min(scene.tasks.len())).map(BarHit::Task));
+        for hit in hits{
+            let size=(ICON*icons+4.0).max(24.0);
+            let density=s*2.0;
+            let surface=dev.create_surface((size*density).ceil(),(size*density).ceil())?;
+            let cell=RectF{x:0.0,y:0.0,w:size,h:size};
+            draw_on(&surface,&dev.dwrite,text,theme,density,|p|match hit{
+                BarHit::Start=>windows_logo(p,cell,logo_colours(scene.start_logo,scene.accent),icons),
+                BarHit::Search=>p.icon(GLYPH_SEARCH,cell,SEARCH_ICON*icons,theme.text),
+                BarHit::Task(i)=>{let t=&scene.tasks[i];let r=centred(cell,ICON*icons);
+                    if let Some(bmp)=t.large.as_ref().or(t.icon.as_ref()){p.scaled_image(bmp,r);}
+                    else{p.icon(GLYPH_APP,r,ICON*0.8*icons,theme.subtext);}
+                }
+                _=>{}
+            })?;
+            let sprite=c.CreateSpriteVisual()?;
+            let brush=c.CreateSurfaceBrushWithSurface(&surface)?;
+            brush.SetStretch(CompositionStretch::Fill)?;
+            sprite.SetBrush(&brush)?;
+            let size=size*s;
+            sprite.SetSize(Vector2{x:size,y:size})?;
+            sprite.SetCenterPoint(Vector3{x:size/2.0,y:size/2.0,z:0.0})?;
+            let props=c.CreatePropertySet()?;
+            props.InsertScalar(&HSTRING::from("fit"),1.0)?;
+            props.InsertScalar(&HSTRING::from("extra"),0.0)?;
+            let expr=c.CreateExpressionAnimationWithExpression(&HSTRING::from("Min(p.fit, 1 + p.extra * Clamp(g.zoom, 0, 1))"))?;
+            expr.SetReferenceParameter(&HSTRING::from("p"),&props)?;
+            expr.SetReferenceParameter(&HSTRING::from("g"),&influence)?;
+            sprite.StartAnimation(&HSTRING::from("Scale.X"),&expr)?;
+            sprite.StartAnimation(&HSTRING::from("Scale.Y"),&expr)?;
+            layer.Children()?.InsertAtTop(&sprite)?;
+            nodes.push(MotionIcon{hit,sprite,props,size});
+        }
+        Ok(Self{nodes,influence,compositor:c.clone(),period,on:Cell::new(strength>0.0)})
+    }
+    fn update(&self,parts:&DockParts,look:&Look,s:f32,on:bool,strength:f32)->Result<()>{
+        if self.on.get()!=on{
+            let a=self.compositor.CreateSpringScalarAnimation()?;
+            a.SetDampingRatio(0.72)?;
+            a.SetPeriod(TimeSpan{duration:(self.period*10_000.0) as i64})?;
+            a.SetFinalValue(&IReference::from(if on{1.0_f32}else{0.0_f32}))?;
+            self.influence.StartAnimation(&HSTRING::from("zoom"),&a)?;
+            self.on.set(on);
+        }
+        for n in &self.nodes{
+            let r=match n.hit{BarHit::Start=>Some(parts.start),BarHit::Search=>parts.search,BarHit::Task(i)=>parts.tasks.get(i).copied(),_=>None};
+            let Some(r)=r else{n.sprite.SetIsVisible(false)?;continue;};
+            let fit=(look.zoom(r)/look.icons.max(0.01)).max(1.0);
+            let extra=if strength>0.001{((fit-1.0)/strength).clamp(0.0,look.style.growth)}else{0.0};
+            n.props.InsertScalar(&HSTRING::from("fit"),fit)?;
+            n.props.InsertScalar(&HSTRING::from("extra"),extra)?;
+            n.sprite.SetOffset(Vector3{x:(r.x+r.w/2.0)*s-n.size/2.0,y:(r.y+r.h/2.0)*s-n.size/2.0,z:0.0})?;
+            n.sprite.SetIsVisible(true)?;
+        }
+        Ok(())
+    }
+}
+
 struct Look<'a> {
     theme: &'a Theme,
     side: Side,
@@ -1047,6 +1106,10 @@ impl Look<'_> {
 }
 
 fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look: &Look) {
+    paint_layers(p,parts,body,scene,look,true);
+}
+
+fn paint_layers(p:&mut Painter,parts:&DockParts,body:RectF,scene:&BarScene,look:&Look,icons:bool){
     let (theme, side, hair) = (look.theme, look.side, look.hair);
     // The glass catches the light on the side facing the middle of the
     // screen; the light follows the corners round and dies away there.
@@ -1054,12 +1117,12 @@ fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look
     if look.show_border {
         p.fading_stroke(&rim_path(body, DOCK_RADIUS, hair / 2.0, side), hair, RIM, lit, dark);
     }
-    windows_logo(p, parts.start, logo_colours(scene.start_logo, scene.accent), look.zoom(parts.start));
-    if let Some(cell) = parts.search {
-        p.icon(GLYPH_SEARCH, cell, SEARCH_ICON * look.zoom(cell), theme.text);
+    if icons{
+        windows_logo(p, parts.start, logo_colours(scene.start_logo, scene.accent), look.zoom(parts.start));
+        if let Some(cell) = parts.search {p.icon(GLYPH_SEARCH, cell, SEARCH_ICON * look.zoom(cell), theme.text);}
     }
     for (cell, t) in parts.tasks.iter().zip(&scene.tasks) {
-        task(p, *cell, t, scene.accent, look);
+        task(p, *cell, t, scene.accent, look,icons);
     }
     if let Some(more) = parts.more {
         p.icon(GLYPH_MORE, more, ICON * 0.75 * look.icons, theme.text);
@@ -1119,7 +1182,7 @@ fn desktop_mark(cell: RectF, side: Side) -> RectF {
 
 /// One app's button: its background when in front or flashing, its icon
 /// (or a plain app glyph), and the running pill.
-fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
+fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look,draw_icon:bool) {
     let (theme, side) = (look.theme, look.side);
     let back = if !look.icon_background { None } else if t.flashing {
         Some(Rgba(accent.0, accent.1, accent.2, FLASH_ALPHA))
@@ -1133,11 +1196,11 @@ fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
         p.round_rect(highlight_rect(cell, side, zoom), HIGHLIGHT_RADIUS * zoom, c);
     }
     let icon = centred(cell, ICON * zoom);
-    match (&t.icon, &t.large) {
+    if draw_icon{match (&t.icon, &t.large) {
         (_, Some(large)) if zoom >= ZOOM_MIN => p.scaled_image(large, icon),
         (Some(bmp), _) => p.crisp_image(bmp, icon),
         (None, _) => p.icon(GLYPH_APP, icon, ICON * 0.8 * zoom, theme.subtext),
-    }
+    }}
     if let Some(n) = &t.badge {
         let st = TextStyle { size: BADGE_TEXT, weight: 700, color: Rgba(0xFF, 0xFF, 0xFF, 0xFF), align: Align::Center, ..TextStyle::default() };
         let r = badge_rect(icon, p.text_width(n, &st));
@@ -1377,11 +1440,7 @@ mod tests {
     }
 
     #[test]
-    fn anchor_moves_continuously_and_margin_follows_dock_axis(){
-        let pts=[(10.0,-8.0),(50.0,8.0)];
-        assert_eq!(anchor_offset(&pts,30.0),0.0);
-        assert_eq!(anchor_offset(&pts,0.0),-8.0);
-        assert_eq!(anchor_offset(&pts,60.0),8.0);
+    fn gap_margin_follows_dock_axis(){
         let r=RectF{x:10.0,y:10.0,w:30.0,h:30.0};
         assert!(near_cell(r,8.0,20.0,false,3.0));
         assert!(!near_cell(r,8.0,20.0,true,3.0));
