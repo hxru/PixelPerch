@@ -10,6 +10,8 @@ pub enum Action {
     /// Put the fetched update in place.
     Update,
     Music(crate::music::MusicAction),
+    /// Per-track timing adjustment in milliseconds; zero resets it.
+    LyricsDelay(i32),
     /// While dragging a seek bar: the fraction under the pointer.
     SeekPreview(f32),
     Task(crate::taskmgr::panel::TaskAction),

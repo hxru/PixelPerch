@@ -854,16 +854,12 @@ impl Bar {
         let part = if self.icon_background { part } else { part.filter(|h| !matches!(h, BarHit::Start | BarHit::Search | BarHit::Task(_))) };
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
-        // It glides straight to the size its icon is growing to.
-        let full = self.lens.on.then(|| self.thick + self.lens_style.rest_swell() + BUMP);
-        let cell = part.and_then(|hv| self.hits.iter().find(|(_, h)| *h == hv)).map(|(r, hit)| {
-            let cell = match full {
-                Some(t) if vertical => RectF { x: 0.0, w: t, ..*r },
-                Some(t) => RectF { y: 0.0, h: t, ..*r },
-                None => *r,
-            };
-            let app = matches!(hit, BarHit::Start | BarHit::Search | BarHit::Task(_));
-            let grows = app && full.is_some();
+        let mut lens=self.lens;
+        if self.lens_style.enabled{lens.at-=(if vertical{self.rect.top-self.monitor.rect.top}else{self.rect.left-self.monitor.rect.left})as f32/s;}
+        let look=Look{theme,side:self.side,lens,hair:1.0/s,icons:self.icons,show_border:self.show_border,icon_background:self.icon_background,style:self.lens_style};
+        let cell=part.and_then(|hv|self.hits.iter().find(|(_,h)|*h==hv)).map(|(r,hit)|{
+            let cell=*r;
+            let app=is_app_hit(*hit);
             let r = match hit {
                 BarHit::Battery if !vertical => wide_highlight(cell, self.side, HIGHLIGHT),
                 BarHit::Clock | BarHit::Lang => {
@@ -871,7 +867,7 @@ impl Bar {
                     wide_highlight(cell, self.side, two_line_across(self.thick, room))
                 }
                 BarHit::Battery | BarHit::Desktop => wide_highlight(cell, self.side, self.thick - 2.0 * WIDE_INSET),
-                _ => highlight_rect(cell, self.side, if grows { 1.0 + self.lens_style.growth } else { 1.0 } * if app { self.icons } else { 1.0 }),
+                _ => highlight_rect(cell,self.side,if app{look.zoom(cell)}else{1.0}),
             };
             RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }
         });

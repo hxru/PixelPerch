@@ -138,6 +138,8 @@ pub struct App {
     dwell: HoverDwell,
     smart: SmartPill,
     smart_region: bool,
+    smart_open_press: bool,
+    lyric_measure: std::cell::RefCell<Option<(String,f32)>>,
     lyric_line: Option<String>,
     lyric_changed_at: u64,
     /// Where the window currently is (physical px).
@@ -337,6 +339,8 @@ impl App {
             dwell: HoverDwell::default(),
             smart: SmartPill::default(),
             smart_region: false,
+            smart_open_press: false,
+            lyric_measure: std::cell::RefCell::new(None),
             lyric_line: None,
             lyric_changed_at: 0,
             window_rect: RectI::default(),
@@ -638,7 +642,7 @@ impl App {
             if needs_sync { self.show_current_popup(); }
         }
         // Never retain the thin line clipping region after returning to a pill.
-        if self.smart_region && !self.smart_line(){
+        if self.smart_region && !self.smart_clickable(){
             self.clear_smart_region();
             if self.size==SizeClass::Expanded {overlay::set_click_through(self.hwnd(), false);}
             else if self.size.is_popup(){self.show_current_popup();}
@@ -646,8 +650,10 @@ impl App {
         }
         // A stale timer may have reset Smart Pill without moving its shape.
         if self.rest_changed() {
-            self.restore_closed(false);
+            if self.adaptive_lyrics() && self.size==SizeClass::Collapsed && self.rest_size()==SizeClass::Collapsed{self.refresh_rest();}
+            else{self.restore_closed(false);}
         }
+        self.arm_smart_line();
         if !unsafe { IsWindowVisible(self.hwnd()) }.as_bool() {
             log::debug("island recovery: visible state but window hidden");
             self.apply_visibility();
@@ -780,7 +786,8 @@ impl App {
     fn restore_closed(&mut self, animate: bool) {
         // Restoring from the clipped Smart Pill line must settle the geometry
         // synchronously; an interrupted spring can leave the pill invisible.
-        let animate = animate && !(self.presence == Presence::Smart && self.size == SizeClass::Slim && self.rest_size() != SizeClass::Slim);
+        // Settle Smart Pill's closed geometry and input region together.
+        let animate = animate && self.presence != Presence::Smart;
         let _ = self.visual.set_bars(None);
         let _ = self.visual.set_content_opacity(0.0);
         if let Err(e) = self.place(self.rest_size(), animate) {
@@ -790,7 +797,7 @@ impl App {
             }
         }
         // A popup or an expanded panel may previously have taken input.
-        if !self.smart_line() { overlay::set_click_through(self.hwnd(), true); }
+        if !self.smart_clickable() { overlay::set_click_through(self.hwnd(), true); } else {self.arm_smart_line();}
         if let Err(e) = self.visual.settle_content() {
             log::debug(&format!("closed content settle failed: {e}"));
         }
@@ -817,19 +824,39 @@ impl App {
         else { rest_size(self.presence, live, island.idle, island.music_line) }
     }
 
+    fn adaptive_lyrics(&self)->bool{
+        let c=&self.cfg.current.custom;
+        c.live_lyrics&&c.lyrics_adaptive_width
+    }
+
     fn lyrics_width(&self) -> Option<f32> {
         if self.cfg.current.custom.live_lyrics {
-            if let Some(w) = self.panels.iter().find_map(|p| p.compact_lyric_width()) { return Some(w); }
+            if self.adaptive_lyrics(){
+                if let Some(line)=self.panels.iter().find_map(|p|p.compact_lyric(Self::now_ms())){
+                    let mut cache=self.lyric_measure.borrow_mut();
+                    if let Some((old,w))=&*cache{if old==&line{return Some(*w);}}
+                    let text=crate::ui::painter::compact_lyric_width(&self.dev.dwrite,&line).unwrap_or_else(||line.chars().count() as f32*12.0);
+                    let sh=2.0*crate::layout::shoulder_dip(&self.cfg.current.island,SizeClass::Collapsed);
+                    // Art, both gaps, side padding, equaliser and shoulders.
+                    let w=(text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+20.0+sh+6.0).ceil();
+                    *cache=Some((line,w));
+                    return Some(w);
+                }
+            }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w);}
         }
         let (title, artist) = self.panels.iter().find_map(|p| p.compact_track())?;
         Some(104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0)
     }
 
+    fn manual_lyrics_limit(&self)->f32{
+        let c=&self.cfg.current;
+        (c.custom.lyrics_max_width.clamp(220,500)as f32).min(self.monitor.rect.width()as f32/self.monitor.scale).max(c.island.collapsed_w)
+    }
+
     fn lyrics_limit(&self) -> f32 {
-        let c = &self.cfg.current;
-        (c.custom.lyrics_max_width.clamp(220, 500) as f32)
-            .min(self.monitor.rect.width() as f32 / self.monitor.scale)
-            .max(c.island.collapsed_w)
+        if !self.adaptive_lyrics(){return self.manual_lyrics_limit();}
+        // Keep clear of the screen edges, even on a small secondary monitor.
+        (self.monitor.rect.width()as f32/self.monitor.scale-48.0).max(self.cfg.current.island.collapsed_w)
     }
 
     fn lyric_island(&self) -> config::IslandCfg {
@@ -840,11 +867,13 @@ impl App {
         island
     }
 
-    fn island_frame(&self, area: RectI) -> RectI {
-        let mut island = self.cfg.current.island.clone();
-        island.collapsed_w = self.lyrics_limit();
-        frame_rect(area, self.monitor.scale, &island)
+    fn island_frame_for(&self,area:RectI,size:SizeClass)->RectI{
+        let mut island=self.cfg.current.island.clone();
+        // Expanded controls should not catch input across a monitor-wide lyric frame.
+        island.collapsed_w=if matches!(size,SizeClass::Collapsed|SizeClass::Slim){self.lyrics_limit()}else{self.manual_lyrics_limit()};
+        frame_rect(area,self.monitor.scale,&island)
     }
+    fn island_frame(&self,area:RectI)->RectI{self.island_frame_for(area,self.size)}
 
     fn compact_lyric(&self, now: u64) -> Option<String> {
         if self.size != SizeClass::Collapsed || !self.cfg.current.custom.live_lyrics { return None; }
@@ -856,6 +885,8 @@ impl App {
         self.presence == Presence::Smart && self.smart.slim && self.size == SizeClass::Slim && !self.paused
     }
 
+    fn smart_clickable(&self)->bool{self.presence==Presence::Smart && !self.paused && self.size!=SizeClass::Expanded && !self.size.is_popup()}
+
     fn clear_smart_region(&mut self) {
         if self.smart_region {
             overlay::set_click_through(self.hwnd(), true);
@@ -865,10 +896,12 @@ impl App {
     }
 
     fn arm_smart_line(&mut self) {
-        if !self.smart_line() || self.smart_region { return; }
+        if !self.smart_clickable() || self.smart_region { return; }
         let t = self.target_rect;
         let w = self.window_rect;
-        let local = RectI { left: t.left - w.left, top: t.top - w.top, right: t.right - w.left, bottom: t.bottom - w.top };
+        // A slightly taller click target makes the very thin line easy to hit.
+        let bottom=if self.smart_line(){t.bottom.max(t.top+(8.0*self.monitor.scale).round()as i32).min(w.bottom)}else{t.bottom};
+        let local = RectI { left: t.left - w.left, top: t.top - w.top, right: t.right - w.left, bottom: bottom - w.top };
         if overlay::set_smart_region(self.hwnd(), Some(local)) {
             self.smart_region = true;
             overlay::set_click_through(self.hwnd(), false);
@@ -896,7 +929,32 @@ impl App {
         if !self.rest_changed() {
             return;
         }
-        self.restore_closed(true);
+        if self.adaptive_lyrics()&&self.size==SizeClass::Collapsed&&self.rest_size()==SizeClass::Collapsed{
+            self.step_lyric_width();
+        }else{self.restore_closed(true);}
+    }
+
+    // Advance shape, album art, text and bars from the same pixel rectangle.
+    // No independent compositor width spring can leave the edge elements behind.
+    fn step_lyric_width(&mut self){
+        let desired=self.popup_target(SizeClass::Collapsed,None);
+        let old=self.target_rect;
+        let diff=desired.width()-old.width();
+        if diff==0{return;}
+        let width=if diff.abs()<=3{desired.width()}else{old.width()+(diff as f32*0.36).round()as i32};
+        let center=desired.left+desired.width()/2;
+        let target=RectI{left:center-width/2,right:center-width/2+width,..desired};
+        let s=self.monitor.scale;
+        let (radius,hang,shoulder)=shape_of(&self.cfg.current.island,self.size,s);
+        let frame=self.island_frame(self.island_area());
+        if frame!=self.window_rect{self.restore_closed(false);return;}
+        self.clear_smart_region();
+        let result=self.visual.set_shape(Vector2{x:width as f32,y:target.height()as f32},Vector2{x:(target.left-frame.left)as f32,y:(target.top-frame.top)as f32},radius,hang,shoulder,false);
+        if let Err(e)=result{log::debug(&format!("lyric resize failed: {e}"));self.restore_closed(false);return;}
+        self.target_rect=target;
+        self.arm_smart_line();
+        self.redraw();
+        self.update_bars();
     }
 
     /// The content surface is always expanded-size; the island clip reveals part of it.
@@ -918,7 +976,7 @@ impl App {
         }
         if size == SizeClass::Level && self.music_volume(kind) {
             let width = (self.lyric_island().collapsed_w.max(330.0) * self.monitor.scale).round() as i32;
-            let w = width.min(self.island_frame(self.island_area()).width());
+            let w = width.min(self.island_frame_for(self.island_area(),size).width());
             let center = target.left + target.width() / 2;
             target.left = center - w / 2;
             target.right = target.left + w;
@@ -941,7 +999,7 @@ impl App {
         let target = self.popup_target(size, popup_kind.as_ref());
         let (radius, hang, shoulder) = shape_of(island, size, scale);
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
-        let frame = self.island_frame(area);
+        let frame = self.island_frame_for(area,size);
         let moved = self.window_rect != frame;
         if moved {
             self.move_window(frame)?;
@@ -951,7 +1009,7 @@ impl App {
         self.size = size;
         self.target_rect = target;
         self.area = area;
-        if self.smart_line() && (!animate || moved) { self.arm_smart_line(); }
+        self.arm_smart_line();
         if self.presence == Presence::Smart && !self.smart_line() {unsafe {let _=SetWindowPos(self.hwnd(),Some(HWND_TOPMOST),0,0,0,0,windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE|windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE|SWP_NOACTIVATE);}}
         self.keep_room();
         self.update_volume_keys();
@@ -1035,6 +1093,8 @@ impl App {
         let track = self.panels.iter().find_map(|p| p.compact_track());
         let progress = (now.saturating_sub(self.lyric_changed_at) as f32 / LYRIC_TRANSITION_MS as f32).clamp(0.0, 1.0);
         let animation = self.cfg.current.custom.lyrics_animation;
+        let lyric_age=now.saturating_sub(self.lyric_changed_at);
+        let adaptive=self.adaptive_lyrics();
         let panels = &mut self.panels;
         let mut hits = Vec::new();
         let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
@@ -1094,7 +1154,15 @@ impl App {
                                 };
                                 let c = theme.text;
                                 let st = TextStyle { size: 12.0, weight: 500, color: config::Rgba(c.0, c.1, c.2, (c.3 as f32 * alpha).round() as u8), align: crate::ui::painter::Align::Center, ..TextStyle::default() };
-                                p.text(line, RectF { x, y: dy, w, h: full.h - dy }, &st);
+                                let viewport=RectF{x,y:dy,w,h:full.h-dy};
+                                let measured=p.text_width(line,&st).ceil()+3.0;
+                                if adaptive && measured>w{
+                                    let travel=(measured-w).max(0.0);
+                                    let offset=((lyric_age.saturating_sub(350))as f32*0.045).min(travel);
+                                    p.push_clip(viewport);
+                                    p.text(line,RectF{x:x-offset,w:measured,..viewport},&TextStyle{align:crate::ui::painter::Align::Left,ellipsis:false,..st});
+                                    p.pop_clip();
+                                }else{p.text(line,viewport,&st);}
                             }
                         } else if let Some((title, artist)) = &track {
                             let x = r.x + r.w + 8.0;
@@ -1156,7 +1224,7 @@ impl App {
             && self.size == SizeClass::Collapsed && self.cfg.current.custom.live_lyrics
             && self.panels.iter().any(|p| p.compact_lyric_width().is_some());
         unsafe {
-            if active { SetTimer(Some(self.hwnd()), TIMER_LYRICS, 50, None); }
+            if active { SetTimer(Some(self.hwnd()), TIMER_LYRICS, 33, None); }
             else { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
         }
     }
@@ -1170,7 +1238,9 @@ impl App {
         let now = Self::now_ms();
         let changing = self.cfg.current.custom.lyrics_animation != config::LyricAnimation::None
             && self.lyric_line.is_some() && now.saturating_sub(self.lyric_changed_at) <= LYRIC_TRANSITION_MS + 50;
-        if changing || self.compact_lyric(now) != self.lyric_line { self.redraw(); }
+        if self.rest_changed(){self.refresh_rest();return;}
+        let scrolling=self.adaptive_lyrics() && self.lyric_line.is_some() && self.lyrics_width().is_some_and(|w|w>self.lyrics_limit());
+        if changing || scrolling || self.compact_lyric(now) != self.lyric_line { self.redraw(); }
     }
 
     /// Equaliser bars on the closed pill while something plays.
@@ -1634,6 +1704,7 @@ impl App {
             let _ = ShowWindow(self.hwnd(), if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         self.set_polling(show);
+        if show{self.arm_smart_line();}
         self.update_lyric_timer();
         for p in self.panels.iter_mut() {
             p.on_visibility(show);
@@ -1721,7 +1792,7 @@ impl App {
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return;
         }
-        if self.dragging.is_some() || self.tab_drag.is_some() || self.pressed_in || self.picker.is_some() {
+        if self.dragging.is_some() || self.tab_drag.is_some() || self.pressed_in || self.smart_open_press || self.picker.is_some() {
             return;
         }
         let inside = self.hot_zone().contains(pt.x, pt.y);
@@ -1740,6 +1811,7 @@ impl App {
         if matches!(self.popups.current(now), Some(PopupKind::SmartReminder { .. })) && self.size.is_popup() { return; }
         let smart = self.presence == Presence::Smart && !self.size.is_popup();
         if smart {
+            self.arm_smart_line();
             let inside_pill = self.smart_hover_zone().contains(pt.x, pt.y);
             let c = &self.cfg.current.custom;
             if self.smart.update(inside_pill, now, c.smart_collapse_ms.min(1000), c.smart_restore_ms.min(1500)) {
@@ -1922,8 +1994,14 @@ impl App {
                 taskbar::on_foreground();
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDOWN if self.smart_line() => Some(LRESULT(0)),
+            WM_LBUTTONDOWN if self.smart_clickable() => {
+                self.pick_first_tab();
+                self.expand();
+                if self.size==SizeClass::Expanded{self.smart_open_press=true;unsafe{SetCapture(self.hwnd());}}
+                Some(LRESULT(0))
+            },
             WM_LBUTTONDOWN => {
+                self.smart_open_press=false;
                 let (x, y) = self.dip_from_lparam(lparam);
                 // A mouse may drag a tab; a finger swipes between them.
                 if self.size == SizeClass::Expanded && y < TAB_ROW_HEIGHT && !touch::from_finger() {
@@ -2116,6 +2194,7 @@ impl App {
             }
             // Taken away (another window came up): no button-up follows.
             WM_CAPTURECHANGED => {
+                self.smart_open_press=false;
                 self.end_tab_drag();
                 self.pressed_in = false;
                 self.dragging = None;
@@ -2190,12 +2269,14 @@ impl App {
                 }
                 Some(LRESULT(1))
             }
-            WM_LBUTTONUP if self.smart_line() => {
-                let mut pt = POINT::default();
-                if unsafe { GetCursorPos(&mut pt) }.is_ok() && self.target_rect.contains(pt.x, pt.y) {
-                    self.pick_first_tab();
-                    self.expand();
-                }
+            WM_LBUTTONUP if self.smart_open_press=>{
+                self.smart_open_press=false;
+                unsafe{let _=ReleaseCapture();}
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP if self.smart_clickable() => {
+                self.pick_first_tab();
+                self.expand();
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP if self.size.is_popup() => {

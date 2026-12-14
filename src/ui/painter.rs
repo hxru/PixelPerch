@@ -82,6 +82,18 @@ fn d2d_rect(r: RectF) -> D2D_RECT_F {
     D2D_RECT_F { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }
 }
 
+/// Measure a compact lyric with the same font and weight as Painter::text.
+pub fn compact_lyric_width(dwrite:&IDWriteFactory,text:&str)->Option<f32>{
+    let wide:Vec<u16>=text.encode_utf16().collect();
+    unsafe{
+        let f=dwrite.CreateTextFormat(w!("Segoe UI Variable Text"),None,DWRITE_FONT_WEIGHT(500),DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,12.0,&HSTRING::from(crate::i18n::current().locale())).ok()?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
+        let layout=dwrite.CreateTextLayout(&wide,&f,100_000.0,24.0).ok()?;
+        let mut m=windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut m).ok()?;
+        Some(m.widthIncludingTrailingWhitespace)
+    }
+}
 pub struct Painter<'a> {
     pub ctx: ID2D1DeviceContext,
     pub theme: &'a Theme,

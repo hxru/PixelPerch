@@ -78,7 +78,7 @@ fn color(c: Rgba) -> Color {
 }
 
 /// The hover highlight's fade in and out.
-const HIGHLIGHT_FADE_MS: i64 = 120;
+const HIGHLIGHT_FADE_MS: i64 = 70;
 /// A popup's entrance: it grows from this scale while fading in, and leaves
 /// shrinking back to it while fading out (ms).
 const POP_SCALE: f32 = 0.92;
@@ -376,7 +376,7 @@ impl IslandVisual {
         let Some(r) = r else {
             if self.hl_on {
                 self.hl_on = false;
-                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 0.0, HIGHLIGHT_FADE_MS)?)?;
+                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, 1.0, 0.0, HIGHLIGHT_FADE_MS)?)?;
             }
             return Ok(());
         };
@@ -384,15 +384,13 @@ impl IslandVisual {
         self.hl_geo.SetCornerRadius(Vector2 { x: radius, y: radius })?;
         let off = Vector3 { x: r.x, y: r.y, z: 0.0 };
         let size = Vector2 { x: r.w, y: r.h };
-        if self.hl_on {
-            self.hl.StartAnimation(&HSTRING::from("Offset"), &spring3(c, self.pace, off)?)?;
-            self.hl.StartAnimation(&HSTRING::from("Size"), &spring2(c, self.pace, size)?)?;
-        } else {
-            self.hl.SetOffset(off)?;
-            self.hl.SetSize(size)?;
-            self.hl.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off)?)?;
-            self.hl.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
-            self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 1.0, HIGHLIGHT_FADE_MS)?)?;
+        // Position/size must follow the hit cell immediately; fade only opacity.
+        self.hl.SetOffset(off)?;
+        self.hl.SetSize(size)?;
+        self.hl.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off)?)?;
+        self.hl.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
+        if !self.hl_on {
+            self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, 1.0, 1.0, HIGHLIGHT_FADE_MS)?)?;
             self.hl_on = true;
         }
         Ok(())

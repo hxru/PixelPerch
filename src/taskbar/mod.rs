@@ -1077,6 +1077,12 @@ impl Host {
             Some(l) => {
                 self.bars[i].lens = l;
                 self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
+                let mut pt=windows::Win32::Foundation::POINT::default();
+                if unsafe{windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt)}.is_ok(){
+                    let b=&self.bars[i];
+                    let part=b.hit(pt.x-b.rect.left,pt.y-b.rect.top);
+                    if self.hover.is_some_and(|(key,_)|key==b.hwnd.0 as isize){self.set_hover(i,part);}
+                }
             }
             None => {
                 self.bars[i].lens_timer_running=false;
@@ -1326,6 +1332,7 @@ impl Host {
         let key = self.bars[i].hwnd.0 as isize;
         let new = part.map(|p| (key, p));
         if new == self.hover {
+            self.bars[i].show_hover(part,&self.theme);
             return;
         }
         self.hover = new;

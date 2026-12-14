@@ -268,6 +268,16 @@ fn draw_seek(p: &mut Painter, r: RectF, frac: f32, phase: Option<f32>, accent: R
 const LYRICS_CACHE: usize = 20;
 
 type TrackKey = (String, String);
+type LyricOffsets = Vec<(TrackKey, i32)>;
+fn offsets_path()->std::path::PathBuf{crate::config::data_dir().join("lyrics-offsets.json")}
+fn lyric_position(pos:u64,delay:i32)->u64{
+    let delay=delay.clamp(-10_000,10_000);
+    if delay>=0{pos.saturating_sub(delay as u64)}else{pos.saturating_add((-delay) as u64)}
+}
+fn offset_label(ms:i32)->String{
+    if ms==0{"0.0s".into()}else{format!("{:+.1}s",ms as f32/1000.0)}
+}
+
 
 /// What is left, counted in whole seconds: it changes together with the time
 /// that has passed, not a moment later.
@@ -322,6 +332,7 @@ pub struct MusicPanel {
     /// Seek fraction while the user drags the bar.
     drag: Option<f32>,
     lyrics_on: bool,
+    offsets: LyricOffsets,
     /// Recent tracks' lyrics (empty = looked up, none found).
     lyrics: VecDeque<(TrackKey, Vec<LyricLine>)>,
     lyrics_pending: std::collections::HashSet<TrackKey>,
@@ -348,6 +359,7 @@ impl MusicPanel {
             art_accent: None,
             drag: None,
             lyrics_on: false,
+            offsets: crate::kept::load(&offsets_path()),
             lyrics: VecDeque::new(),
             lyrics_pending: std::collections::HashSet::new(),
             pressed: None,
@@ -381,6 +393,32 @@ impl MusicPanel {
         hits.push(HitRegion { rect: RectF { y: bar.y - 5.0, h: bar.h + 10.0, ..bar }, action: Action::VolumeBar, drag: true });
     }
 
+    fn offset(&self,key:&TrackKey)->i32{
+        self.offsets.iter().find(|(k,_)|k==key).map_or(0,|(_,v)|(*v).clamp(-10_000,10_000))
+    }
+    fn change_offset(&mut self,delta:i32)->bool{
+        let Some(s)=&self.snap else{return false;};
+        let key=(s.title.clone(),s.artist.clone());
+        if !self.lines_for(&key).is_some_and(|l|!l.is_empty()){return false;}
+        let value=if delta==0{0}else{(self.offset(&key)+delta.clamp(-100,100)).clamp(-10_000,10_000)};
+        self.offsets.retain(|(k,_)|k!=&key);
+        if value!=0{self.offsets.push((key,value));}
+        if let Err(e)=crate::kept::save(&offsets_path(),&self.offsets){log::debug(&format!("lyrics offset save failed: {e}"));}
+        true
+    }
+    fn draw_offset(&self,p:&mut Painter,ctl:RectF,key:&TrackKey,hits:&mut Vec<HitRegion>){
+        let theme=p.theme.clone();
+        let pill=RectF{x:ctl.x+(ctl.w-90.0)/2.0,y:ctl.y+84.0,w:90.0,h:20.0};
+        let c=theme.text;
+        p.round_rect(pill,10.0,Rgba(c.0,c.1,c.2,0x19));
+        let st=TextStyle{size:10.5,weight:600,color:theme.subtext,align:Align::Center,..Default::default()};
+        for (i,(label,delta)) in [("−".to_string(),-100),(offset_label(self.offset(key)),0),("+".to_string(),100)].into_iter().enumerate(){
+            let (x,w)=match i{0=>(pill.x,24.0),1=>(pill.x+24.0,42.0),_=>(pill.x+66.0,24.0)};
+            let r=RectF{x,y:pill.y,w,h:pill.h};
+            p.text(&label,r,&st);
+            hits.push(HitRegion{rect:r,action:Action::LyricsDelay(delta),drag:false});
+        }
+    }
     fn lines_for(&self, key: &TrackKey) -> Option<&Vec<LyricLine>> {
         self.lyrics.iter().find(|(k, _)| k == key).map(|(_, l)| l)
     }
@@ -405,8 +443,9 @@ impl MusicPanel {
         if !self.lyrics_on {
             return None;
         }
-        let lines = self.lines_for(&(s.title.clone(), s.artist.clone()))?;
-        let i = current_line(lines, pos_ms)?;
+        let key=(s.title.clone(),s.artist.clone());
+        let lines = self.lines_for(&key)?;
+        let i = current_line(lines, lyric_position(pos_ms,self.offset(&key)))?;
         let next = lines.get(i + 1).map(|l| l.text.clone()).unwrap_or_default();
         Some((lines[i].text.clone(), next))
     }
@@ -511,8 +550,10 @@ impl Panel for MusicPanel {
         let pos = steady_position(last, estimate_position(&s, now), s.playing);
         let lyric = self.lyric_pair(&s, pos);
         let note = lyric_note(self.lyrics_on, self.lines_for(&key));
-        self.shown_pos = Some((key, pos));
-        let block = ART + SEEK_GAP + 26.0 + if lyric.is_some() || note.is_some() { LYRIC_H } else { 0.0 };
+        let sync=self.lines_for(&key).is_some_and(|l|!l.is_empty());
+        let seek_gap=SEEK_GAP+if sync{6.0}else{0.0};
+        self.shown_pos = Some((key.clone(), pos));
+        let block = ART + seek_gap + 26.0 + if lyric.is_some() || note.is_some() { LYRIC_H } else { 0.0 };
         let top = (area.y + (area.h - block) / 2.0).max(area.y).round();
         let (art, text, ctl) = row_boxes(area, top);
         let phase = s.playing.then(|| wave_phase(now));
@@ -520,7 +561,8 @@ impl Panel for MusicPanel {
         draw_titles(p, text, &s, accent, s.playing);
         let glow = self.pressed.and_then(|(a, at)| press_glow(now.saturating_sub(at)).map(|k| (a, k)));
         draw_controls(p, ctl, s.playing, accent, glow, hits);
-        self.draw_volume(p, ctl, accent, hits);
+        self.draw_volume(p, if sync{RectF{h:ctl.h-6.0,..ctl}}else{ctl}, accent, hits);
+        if sync{self.draw_offset(p,ctl,&key,hits);}
 
         let duration = s.duration_ms;
         let frac = match (self.drag, duration) {
@@ -528,7 +570,7 @@ impl Panel for MusicPanel {
             (None, 0) => 0.0,
             (None, d) => pos as f32 / d as f32,
         };
-        let seek_y = art.y + ART + SEEK_GAP;
+        let seek_y = art.y + ART + seek_gap;
         draw_seek(p, RectF { x: area.x, y: seek_y, w: area.w, h: 0.0 }, frac, phase, accent);
         if duration > 0 {
             hits.push(HitRegion {
@@ -565,6 +607,7 @@ impl Panel for MusicPanel {
                 }
                 false
             }
+            Action::LyricsDelay(delta)=>self.change_offset(*delta),
             Action::Music(m) => {
                 self.drag = None;
                 self.svc.act(*m);
@@ -643,8 +686,9 @@ impl Panel for MusicPanel {
 
     fn compact_lyric(&self, now: u64) -> Option<String> {
         let s = self.snap.as_ref().filter(|s| s.playing)?;
-        let lines = self.lines_for(&(s.title.clone(), s.artist.clone()))?;
-        let line = &lines[current_line(lines, estimate_position(s, now))?];
+        let key=(s.title.clone(),s.artist.clone());
+        let lines = self.lines_for(&key)?;
+        let line = &lines[current_line(lines, lyric_position(estimate_position(s, now),self.offset(&key)))?];
         let text = line.text.trim();
         (!text.is_empty()).then(|| text.to_string())
     }
@@ -678,6 +722,22 @@ mod tests {
     use super::*;
     use crate::ui::painter::shot;
 
+    #[test]
+    fn lyric_delay_moves_both_views_without_changing_song_time(){
+        let mut m=playing();
+        let s=m.snap.as_ref().unwrap().clone();
+        let key=(s.title.clone(),s.artist.clone());
+        m.offsets.push((key,1000));
+        assert_eq!(m.lyric_pair(&s,88_500).unwrap().0,"And the lights come on below");
+        assert_eq!(m.compact_lyric(s.updated_at_ms+5500).as_deref(),Some("And the lights come on below"));
+        m.offsets[0].1=-1000;
+        assert_eq!(m.lyric_pair(&s,87_500).unwrap().0,"One by one by one");
+        assert_eq!(m.compact_lyric(s.updated_at_ms+4500).as_deref(),Some("One by one by one"));
+        assert_eq!(lyric_position(100,500),0);
+        assert_eq!(lyric_position(100,-500),600);
+        assert_eq!(offset_label(100),"+0.1s");
+        assert_eq!(offset_label(-100),"-0.1s");
+    }
     #[test]
     fn compact_lyrics_follow_position_and_do_not_depend_on_expanded_toggle() {
         let mut m = playing();
@@ -761,6 +821,7 @@ mod tests {
     fn playing() -> MusicPanel {
         let (tx, _rx) = EventSender::new(Default::default());
         let mut m = MusicPanel::new(tx);
+        m.offsets.clear();
         m.snap = Some(MediaSnapshot {
             app_id: String::new(),
             title: "Evening over the hills".into(),
