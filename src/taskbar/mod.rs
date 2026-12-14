@@ -1081,7 +1081,8 @@ impl Host {
                 if unsafe{windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt)}.is_ok(){
                     let b=&self.bars[i];
                     let part=b.hit(pt.x-b.rect.left,pt.y-b.rect.top);
-                    if self.hover.is_some_and(|(key,_)|key==b.hwnd.0 as isize){self.set_hover(i,part);}
+                    let same=self.hover.is_some_and(|(key,_)|key==b.hwnd.0 as isize);
+                    if same || (self.hover.is_none() && b.lens.on && part.is_some() && self.peek.is_none()){self.set_hover(i,part);}
                 }
             }
             None => {

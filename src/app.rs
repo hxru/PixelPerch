@@ -205,6 +205,29 @@ pub struct App {
     mutex: HANDLE,
 }
 
+fn lyric_width_step(current:i32,target:i32)->i32{
+    let diff=target-current;
+    if diff.abs()<=3{target}else{current+(diff as f32*0.36).round()as i32}
+}
+fn lyric_marquee_offset(travel:f32,age:u64)->f32{
+    ((age.saturating_sub(350))as f32*0.045).min(travel.max(0.0))
+}
+#[cfg(test)]
+#[test]
+fn adaptive_lyric_width_converges_without_overshoot(){
+    for (start,target) in [(240,780),(780,240),(300,301)]{
+        let mut w=start;
+        for _ in 0..40{
+            w=lyric_width_step(w,target);
+            assert!((start.min(target)..=start.max(target)).contains(&w));
+        }
+        assert_eq!(w,target);
+    }
+    assert_eq!(lyric_marquee_offset(100.0,349),0.0);
+    assert!(lyric_marquee_offset(100.0,1000)>0.0);
+    assert_eq!(lyric_marquee_offset(100.0,10_000),100.0);
+}
+
 /// Corner radius (px), whether the top is flush with the screen edge, and
 /// shoulder width (px) for a state.
 /// Whether an event that changed the panels needs the island redrawn. The slim
@@ -834,13 +857,14 @@ impl App {
             if self.adaptive_lyrics(){
                 if let Some(line)=self.panels.iter().find_map(|p|p.compact_lyric(Self::now_ms())){
                     let mut cache=self.lyric_measure.borrow_mut();
-                    if let Some((old,w))=&*cache{if old==&line{return Some(*w);}}
-                    let text=crate::ui::painter::compact_lyric_width(&self.dev.dwrite,&line).unwrap_or_else(||line.chars().count() as f32*12.0);
+                    let text=if let Some((_,w))=cache.as_ref().filter(|(old,_)|old==&line){*w}else{
+                        let w=crate::ui::painter::compact_lyric_width(&self.dev.dwrite,&line).unwrap_or_else(||line.chars().count() as f32*12.0);
+                        *cache=Some((line,w));
+                        w
+                    };
                     let sh=2.0*crate::layout::shoulder_dip(&self.cfg.current.island,SizeClass::Collapsed);
                     // Art, both gaps, side padding, equaliser and shoulders.
-                    let w=(text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+20.0+sh+6.0).ceil();
-                    *cache=Some((line,w));
-                    return Some(w);
+                    return Some((text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+20.0+sh+6.0).ceil());
                 }
             }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w);}
         }
@@ -914,7 +938,7 @@ impl App {
         let size = rest_size(Presence::Smart, live, island.idle, island.music_line);
         let pill = island_rect(self.area, self.monitor.scale, &self.lyric_island(), size);
         let line = island_rect(self.area, self.monitor.scale, island, SizeClass::Slim);
-        pill.union(&line)
+        pill.union(&line).union(&self.target_rect)
     }
 
     /// Whether music started or ended while closed, for another size.
@@ -941,7 +965,7 @@ impl App {
         let old=self.target_rect;
         let diff=desired.width()-old.width();
         if diff==0{return;}
-        let width=if diff.abs()<=3{desired.width()}else{old.width()+(diff as f32*0.36).round()as i32};
+        let width=lyric_width_step(old.width(),desired.width());
         let center=desired.left+desired.width()/2;
         let target=RectI{left:center-width/2,right:center-width/2+width,..desired};
         let s=self.monitor.scale;
@@ -1158,7 +1182,7 @@ impl App {
                                 let measured=p.text_width(line,&st).ceil()+3.0;
                                 if adaptive && measured>w{
                                     let travel=(measured-w).max(0.0);
-                                    let offset=((lyric_age.saturating_sub(350))as f32*0.045).min(travel);
+                                    let offset=lyric_marquee_offset(travel,lyric_age);
                                     p.push_clip(viewport);
                                     p.text(line,RectF{x:x-offset,w:measured,..viewport},&TextStyle{align:crate::ui::painter::Align::Left,ellipsis:false,..st});
                                     p.pop_clip();
@@ -1239,7 +1263,10 @@ impl App {
         let changing = self.cfg.current.custom.lyrics_animation != config::LyricAnimation::None
             && self.lyric_line.is_some() && now.saturating_sub(self.lyric_changed_at) <= LYRIC_TRANSITION_MS + 50;
         if self.rest_changed(){self.refresh_rest();return;}
-        let scrolling=self.adaptive_lyrics() && self.lyric_line.is_some() && self.lyrics_width().is_some_and(|w|w>self.lyrics_limit());
+        let scrolling=self.adaptive_lyrics() && self.lyric_line.is_some() && self.lyrics_width().is_some_and(|w|{
+            let travel=(w-self.lyrics_limit()).max(0.0);
+            travel>0.0 && now.saturating_sub(self.lyric_changed_at)<=350+(travel/0.045).ceil()as u64+100
+        });
         if changing || scrolling || self.compact_lyric(now) != self.lyric_line { self.redraw(); }
     }
 
@@ -1316,6 +1343,7 @@ impl App {
     fn collapse(&mut self) {
         self.collapse_pending = false;
         self.held_until = None;
+        self.smart_open_press=false;
         if self.size != SizeClass::Expanded {
             return;
         }
@@ -1791,6 +1819,11 @@ impl App {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return;
+        }
+        // A capture can be lost while a topmost, non-activating window opens.
+        if self.smart_open_press && unsafe{windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.0 as i32)}>=0{
+            self.smart_open_press=false;
+            unsafe{let _=ReleaseCapture();}
         }
         if self.dragging.is_some() || self.tab_drag.is_some() || self.pressed_in || self.smart_open_press || self.picker.is_some() {
             return;

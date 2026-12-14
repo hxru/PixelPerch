@@ -274,6 +274,7 @@ fn lyric_position(pos:u64,delay:i32)->u64{
     let delay=delay.clamp(-10_000,10_000);
     if delay>=0{pos.saturating_sub(delay as u64)}else{pos.saturating_add((-delay) as u64)}
 }
+fn offset_pill(ctl:RectF)->RectF{RectF{x:ctl.x+(ctl.w-90.0)/2.0,y:ctl.y+84.0,w:90.0,h:20.0}}
 fn offset_label(ms:i32)->String{
     if ms==0{"0.0s".into()}else{format!("{:+.1}s",ms as f32/1000.0)}
 }
@@ -408,7 +409,7 @@ impl MusicPanel {
     }
     fn draw_offset(&self,p:&mut Painter,ctl:RectF,key:&TrackKey,hits:&mut Vec<HitRegion>){
         let theme=p.theme.clone();
-        let pill=RectF{x:ctl.x+(ctl.w-90.0)/2.0,y:ctl.y+84.0,w:90.0,h:20.0};
+        let pill=offset_pill(ctl);
         let c=theme.text;
         p.round_rect(pill,10.0,Rgba(c.0,c.1,c.2,0x19));
         let st=TextStyle{size:10.5,weight:600,color:theme.subtext,align:Align::Center,..Default::default()};
@@ -722,6 +723,19 @@ mod tests {
     use super::*;
     use crate::ui::painter::shot;
 
+    #[test]
+    fn offset_pill_stays_clear_of_volume_and_seek(){
+        for w in [488.0,504.0,640.0,760.0]{
+            let area=RectF{x:16.0,y:46.0,w,h:220.0};
+            let (art,_,ctl)=row_boxes(area,60.0);
+            let pill=offset_pill(ctl);
+            let volume_hit_bottom=ctl.y+ctl.h-6.0-10.0+11.0;
+            let seek_hit_top=art.y+ART+SEEK_GAP+6.0-12.0;
+            assert!(pill.y>volume_hit_bottom);
+            assert!(pill.y+pill.h<seek_hit_top);
+            assert!(pill.x>=ctl.x && pill.x+pill.w<=ctl.x+ctl.w);
+        }
+    }
     #[test]
     fn lyric_delay_moves_both_views_without_changing_song_time(){
         let mut m=playing();
