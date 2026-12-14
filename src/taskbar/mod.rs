@@ -229,6 +229,8 @@ fn is_explorer_news(msg: u32, wp: WPARAM) -> bool {
         || (msg == WM_APP_APPBAR && wp.0 as u32 == ABN_POSCHANGED)
 }
 
+struct ClickLock { hwnd:isize, at:(i32,i32), hit:BarHit, key:Option<String> }
+
 struct Host {
     mode: Mode,
     /// Resolved once per start, before Windows' bar is hidden.
@@ -267,6 +269,7 @@ struct Host {
     battery: Option<(u8, bool)>,
     /// Windows' quick settings had focus as the battery was pressed.
     quick_was_open: bool,
+    click_lock: Option<ClickLock>,
     /// The network as its button last showed it.
     net: Net,
     /// The network's speed, while its popup shows.
@@ -513,6 +516,7 @@ impl Host {
             lang: shown_lang(cfg.taskbar.language),
             battery: crate::controls::system::battery(),
             quick_was_open: false,
+            click_lock: None,
             net: net::link(),
             speed: None,
             power: Vec::new(),
@@ -1031,11 +1035,11 @@ impl Host {
             match at {
                 Some(px) => {
                     let origin = if b.side.is_vertical() { b.rect.top - b.monitor.rect.top } else { b.rect.left - b.monitor.rect.left };
-                    b.lens_target = (px + origin) as f32 / b.monitor.scale;
+                    b.lens_target = if b.lens_style.stable_active(){b.lens_anchor.and_then(|h|b.rest_centre(h)).unwrap_or((px+origin)as f32/b.monitor.scale)}else{(px + origin) as f32 / b.monitor.scale};
                     if b.lens.at_rest() { b.lens.at = b.lens_target; }
                     b.lens.on = true;
                 }
-                None => b.lens.on = false,
+                None => {b.lens.on = false;b.lens_anchor=None;},
             }
             if !pending && b.next_lens(self.cfg.speed.pace()).is_some() {
                 unsafe { SetTimer(Some(b.hwnd), TIMER_LENS, lens::FRAME_MS, None); }
@@ -1062,6 +1066,8 @@ impl Host {
     }
 
     fn on_lens_timer(&mut self, i: usize) {
+        // Keep the visual and hit map still until a click completes or turns into a drag.
+        if self.click_lock.as_ref().is_some_and(|l|l.hwnd==self.bars[i].hwnd.0 as isize){return;}
         let out = self.bars[i].hiding.place() == Place::Out;
         match self.bars[i].next_lens(self.cfg.speed.pace()).filter(|_| out) {
             Some(l) => {
@@ -1198,8 +1204,9 @@ impl Host {
             WM_APP_NET => self.on_net_changed(),
             WM_TIMER if wp.0 == TIMER_NET => self.on_speed_timer(),
             // The end of a drag isn't a click.
-            WM_LBUTTONUP if self.end_press() => {}
+            WM_LBUTTONUP if self.end_press() => {self.click_lock=None;}
             WM_CAPTURECHANGED => {
+                self.click_lock=None;
                 self.end_press();
             }
             WM_TIMER if wp.0 == TIMER_LOOK => self.on_look_timer(hwnd),
@@ -1224,22 +1231,27 @@ impl Host {
             WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MBUTTONUP | WM_RBUTTONUP if self.bars[i].hiding.place() != Place::Out => {}
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lp);
-                self.quick_was_open = matches!(self.bars[i].hit(x, y), Some(BarHit::Battery | BarHit::Quick)) && quick::is_open();
+                let hit=self.bars[i].hit(x,y);
+                self.quick_was_open = matches!(hit, Some(BarHit::Battery | BarHit::Quick)) && quick::is_open();
+                self.click_lock=if self.bars[i].lens_style.stable_active(){hit.filter(|h|bar::is_app_hit(*h)).map(|hit|ClickLock{hwnd:hwnd.0 as isize,at:(x,y),hit,key:match hit{BarHit::Task(g)=>self.bar_groups(i).get(g).map(|v|v.key.clone()),_=>None}})}else{None};
                 self.on_press(i, x, y);
             }
             WM_MOUSEMOVE => {
                 let (x, y) = point(lp);
-                let hit = self.bars[i].hit(x, y);
-                let animate = !self.bars[i].lens_style.enabled || matches!(hit, Some(BarHit::Start | BarHit::Search | BarHit::Task(_)));
-                self.move_lens(i, animate.then_some(if self.side.is_vertical() { y } else { x }));
                 if wp.0 & MK_LBUTTON.0 as usize == 0 {
-                    self.press = None;
+                    self.press = None;self.click_lock=None;
                 } else if self.on_drag(i, x, y) {
+                    self.click_lock=None;
                     return Some(LRESULT(0));
                 }
-                self.set_hover(i, self.bars[i].hit(x, y));
+                if self.click_lock.as_ref().is_some_and(|l|l.hwnd==hwnd.0 as isize){return Some(LRESULT(0));}
+                let hit=self.bars[i].stable_hover(x,y);
+                let animate = !self.bars[i].lens_style.enabled || hit.is_some_and(bar::is_app_hit);
+                self.bars[i].lens_anchor=hit.filter(|h|bar::is_app_hit(*h));
+                self.move_lens(i, animate.then_some(if self.side.is_vertical() { y } else { x }));
+                self.set_hover(i,hit);
             }
-            WM_MOUSELEAVE => self.on_bar_left(i),
+            WM_MOUSELEAVE => {self.click_lock=None;self.on_bar_left(i);}
             WM_MOUSEHOVER => self.on_bar_hover(i),
             WM_LBUTTONDBLCLK => {
                 let (x, y) = point(lp);
@@ -1250,7 +1262,15 @@ impl Host {
             WM_LBUTTONUP => {
                 self.tip.hide();
                 let (x, y) = point(lp);
-                match self.bars[i].hit(x, y) {
+                let actual=self.bars[i].hit(x,y);
+                let hit=if let Some(lock)=self.click_lock.take(){
+                    let far=(x-lock.at.0).abs().max((y-lock.at.1).abs());
+                    let tolerance=(6.0*self.bars[i].monitor.scale).ceil() as i32;
+                    if lock.hwnd!=hwnd.0 as isize || (far>tolerance && actual!=Some(lock.hit)){None}
+                    else if matches!(lock.hit,BarHit::Task(_)){lock.key.and_then(|key|self.bar_groups(i).iter().position(|g|g.key==key)).filter(|g|*g<self.bars[i].shown_tasks()).map(BarHit::Task)}
+                    else{Some(lock.hit)}
+                }else{actual};
+                match hit {
                     Some(BarHit::Tray(k)) => self.click_tray(k, msg),
                     Some(BarHit::Chevron) => self.toggle_overflow(i),
                     Some(h @ BarHit::Task(g)) => {

@@ -214,6 +214,8 @@ pub struct Bar {
     pub lens: Lens,
     pub lens_style: super::lens::Style,
     pub lens_target: f32,
+    pub lens_anchor: Option<BarHit>,
+    rest_centres: Vec<(BarHit,f32)>,
     /// What was last drawn, to draw again as the icons grow.
     scene: Option<BarScene>,
     /// The strip the dock has along its edge (physical px).
@@ -386,6 +388,8 @@ impl Bar {
             lens: Lens::default(),
             lens_style: super::lens::Style::default(),
             lens_target: 0.0,
+            lens_anchor: None,
+            rest_centres: Vec::new(),
             scene: None,
             area,
             appbar: None,
@@ -643,11 +647,16 @@ impl Bar {
         };
         let swell = self.lens_style.rest_swell() + bump(&self.lens);
         let button = BUTTON_W * self.icons;
-        let parts = layout_dock(self.thick + swell, span, vertical, contents, button);
+        let parts = super::layout::layout_dock_spaced(self.thick + swell, span, vertical, contents, button,self.lens_style.spacing);
         let base_len = if self.full { span.max(parts.len) } else { parts.len };
         let room = if self.lens_style.enabled && self.lens_style.displace {
             (span - parts.len).max(0.0).min(button * self.lens_style.growth * (self.lens_style.reach + 1.0))
         } else { 0.0 };
+        // Resolve a hover to the unzoomed icon centre, not the moving cell.
+        let base_dock=self.dock_for(base_len,swell);
+        let base_parts=if self.full{stretch(&parts,span,vertical)}else{parts.clone()};
+        let base_origin=(if vertical{base_dock.top-self.monitor.rect.top}else{base_dock.left-self.monitor.rect.left}) as f32/s+self.shoulder();
+        self.rest_centres=hits_of(&base_parts).into_iter().filter(|(_,h)|is_app_hit(*h)).map(|(r,h)|(h,base_origin+along_centre(r,vertical))).collect();
         let parts = if room > 0.0 {
             let target = self.dock_for(base_len, swell);
             let origin = if vertical { target.top - self.monitor.rect.top } else { target.left - self.monitor.rect.left };
@@ -660,12 +669,25 @@ impl Bar {
             super::layout::magnified(&parts, room, vertical, self.lens, self.lens_style, origin)
         } else { parts };
         let parts = if self.full { stretch(&parts, span, vertical) } else { parts };
-        let dock = self.dock_for(parts.len, swell);
+        let mut dock = self.dock_for(parts.len, swell);
+        // Give a floating dock a little extra fixed capacity for anchoring.
+        // As its cells grow, keep the selected app near its original centre.
+        let capacity_room=if self.lens_style.stable_active(){room*2.0}else{room};
+        let capacity=self.dock_for((base_len+capacity_room).min(span),self.lens_style.rest_swell()+BUMP);
+        if self.lens_style.stable_active() && !self.full && room>0.0 && self.lens.on {
+            if let Some(h)=self.lens_anchor {
+                if let (Some(base),Some((r,_)))=(self.rest_centre(h),hits_of(&parts).into_iter().find(|(_,v)|*v==h)){
+                    let origin=(if vertical{dock.top-self.monitor.rect.top}else{dock.left-self.monitor.rect.left}) as f32/s+self.shoulder();
+                    let delta=((base-origin-along_centre(r,vertical))*s).round() as i32;
+                    if vertical{let d=delta.clamp(capacity.top-dock.top,(capacity.bottom-dock.bottom).max(capacity.top-dock.top));dock.top+=d;dock.bottom+=d;}
+                    else{let d=delta.clamp(capacity.left-dock.left,(capacity.right-dock.right).max(capacity.left-dock.left));dock.left+=d;dock.right+=d;}
+                }
+            }
+        }
         let rest = self.dock_for(if self.lens_style.enabled { base_len } else { parts.len }, self.lens_style.rest_swell());
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
         let res = if self.lens_style.enabled && self.hiding.place() == Place::Out {
-            let capacity = self.dock_for((base_len + room).min(span), self.lens_style.rest_swell() + BUMP);
             self.stable_lens_shape(dock, capacity)
         } else if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
         if let Err(e) = res {
@@ -718,6 +740,7 @@ impl Bar {
         if style != self.lens_style {
             self.lens_style = style;
             self.lens = Lens::default();
+            self.lens_anchor=None;
             self.place(dev)?;
         }
         self.icon_background = custom.icon_background;
@@ -769,11 +792,29 @@ impl Bar {
     }
 
     /// Ease the pointer's position too, using the existing dock timer.
+    pub fn rest_centre(&self,h:BarHit)->Option<f32>{self.rest_centres.iter().find(|(v,_)|*v==h).map(|(_,x)|*x)}
+
+    /// A small edge margin prevents jitter between adjacent animated cells.
+    pub fn stable_hover(&self,x:i32,y:i32)->Option<BarHit>{
+        let actual=self.hit(x,y);
+        if !self.lens_style.stable_active(){return actual;}
+        if actual.is_some_and(|h|!is_app_hit(h)){return actual;}
+        let s=self.monitor.scale;let x=x as f32/s;let y=y as f32/s;
+        if let Some(h)=self.lens_anchor{
+            if let Some((r,_))=self.hits.iter().find(|(_,v)|*v==h){
+                let margin=3.0;
+                if x>=r.x-margin && x<r.x+r.w+margin && y>=r.y && y<r.y+r.h{return Some(h);}
+            }
+        }
+        actual
+    }
+
     pub fn next_lens(&self, pace: f32) -> Option<Lens> {
         let mut next = self.lens.step(self.lens_style.pace(pace)).unwrap_or(self.lens);
         if self.lens_style.enabled && next.on {
             let d = self.lens_target - next.at;
-            let alpha = (4.0 * super::lens::FRAME_MS as f32 / self.lens_style.duration).clamp(0.08, 1.0);
+            let rate=if self.lens_style.stable_active(){6.0}else{4.0};
+            let alpha = (rate * super::lens::FRAME_MS as f32 / self.lens_style.duration).clamp(0.08, 1.0);
             next.at = if d.abs() <= 0.5 { self.lens_target } else { next.at + d * alpha };
         }
         (next != self.lens).then_some(next)
@@ -926,6 +967,9 @@ fn hits_of(p: &DockParts) -> Vec<(RectF, BarHit)> {
     v.extend(p.desktop.map(|r| (r, BarHit::Desktop)));
     v
 }
+
+pub(super) fn is_app_hit(h:BarHit)->bool{matches!(h,BarHit::Start|BarHit::Search|BarHit::Task(_))}
+fn along_centre(r:RectF,vertical:bool)->f32{if vertical{r.y+r.h/2.0}else{r.x+r.w/2.0}}
 
 fn hit_at(hits: &[(RectF, BarHit)], x: f32, y: f32) -> Option<BarHit> {
     hits.iter().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|(_, h)| *h)

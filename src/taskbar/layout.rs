@@ -77,6 +77,12 @@ pub struct Contents {
 /// Lays out a dock `thick` DIPs thick that may be at most `max_len` long,
 /// with Start's and the apps' buttons `button` long.
 pub fn layout_dock(thick: f32, max_len: f32, vertical: bool, contents: Contents, button: f32) -> DockParts {
+    layout_dock_spaced(thick,max_len,vertical,contents,button,0.0)
+}
+
+/// Extra space only between app buttons, not in the icon itself or in tray cells.
+pub fn layout_dock_spaced(thick:f32,max_len:f32,vertical:bool,contents:Contents,button:f32,spacing:f32)->DockParts {
+    let spacing=spacing.clamp(0.0,20.0);
     let Contents { search, tasks, tray, chevron, mic, lang, net, quick, battery, clock, desktop } = contents;
     let cell = |at: f32, size: f32| {
         if vertical { RectF { x: 0.0, y: at, w: thick, h: size } } else { RectF { x: at, y: 0.0, w: size, h: thick } }
@@ -95,14 +101,15 @@ pub fn layout_dock(thick: f32, max_len: f32, vertical: bool, contents: Contents,
         (true, true) => LANG_LEN_V,
     };
     let tail = divider_len + if chevron { CHEVRON_W } else { 0.0 } + TRAY_W * tray as f32 + mic_len + lang_len + icons_len + battery_len + clock_len + desktop_len;
-    let search_len = if search { button } else { 0.0 };
+    let stride=button+spacing;
+    let search_len = if search { stride } else { 0.0 };
     let fixed = DOCK_PAD + button + search_len + tail + DOCK_PAD;
 
     // When the apps don't fit, keep a slot for "more".
-    let (shown, more) = if fixed + button * tasks as f32 <= max_len {
+    let (shown, more) = if fixed + stride * tasks as f32 <= max_len {
         (tasks, false)
     } else {
-        ((((max_len - fixed - button) / button).floor().max(0.0) as usize).min(tasks), true)
+        ((((max_len - fixed - stride) / stride).floor().max(0.0) as usize).min(tasks), true)
     };
 
     let mut at = DOCK_PAD;
@@ -112,9 +119,9 @@ pub fn layout_dock(thick: f32, max_len: f32, vertical: bool, contents: Contents,
         r
     };
     let start = take(button);
-    let search = search.then(|| take(search_len));
-    let task_cells = (0..shown).map(|_| take(button)).collect();
-    let more = more.then(|| take(button));
+    let search = search.then(|| {take(spacing);take(button)});
+    let task_cells = (0..shown).map(|_| {take(spacing);take(button)}).collect();
+    let more = more.then(|| {take(spacing);take(button)});
     let divider = take(divider_len);
     let chevron = chevron.then(|| take(CHEVRON_W));
     let tray_cells = (0..tray).map(|_| take(TRAY_W)).collect();
@@ -224,6 +231,22 @@ mod tests {
 
     /// Just the battery and the clock.
     const ENDS: Contents = Contents { search: false, tasks: 0, tray: 0, chevron: false, mic: false, lang: false, net: false, quick: false, battery: true, clock: true, desktop: false };
+
+    #[test]
+    fn extra_icon_spacing_preserves_icon_size_and_tray_size(){
+        let c=Contents{search:true,tasks:3,tray:2,clock:true,..Default::default()};
+        for vertical in [false,true]{
+            let base=layout_dock(60.0,1000.0,vertical,c,BUTTON_W);
+            let spaced=layout_dock_spaced(60.0,1000.0,vertical,c,BUTTON_W,12.0);
+            let along=|r:RectF|if vertical{(r.y,r.h)}else{(r.x,r.w)};
+            assert_eq!(spaced.len-base.len,48.0);
+            let (a,w)=along(spaced.tasks[0]);let (b,v)=along(spaced.tasks[1]);
+            assert_eq!(w,BUTTON_W);assert_eq!(v,BUTTON_W);assert_eq!(b-a-w,12.0);
+            assert_eq!(along(spaced.tray[0]).1,along(base.tray[0]).1);
+            let crowded=layout_dock_spaced(60.0,base.len,vertical,c,BUTTON_W,20.0);
+            assert!(crowded.more.is_some());assert!(crowded.len<=base.len);
+        }
+    }
 
     #[test]
     fn magnification_allocates_room_without_overlapping_cells() {

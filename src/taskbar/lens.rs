@@ -28,21 +28,25 @@ pub struct Style {
     pub reach: f32,
     pub duration: f32,
     pub displace: bool,
+    pub stable: bool,
+    pub spacing: f32,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self { enabled: false, growth: GROWTH, reach: REACH, duration: 120.0, displace: false }
+        Self { enabled: false, growth: GROWTH, reach: REACH, duration: 120.0, displace: false, stable: true, spacing: 0.0 }
     }
 }
 
 impl Style {
     pub fn from_config(c: &crate::config::CustomCfg) -> Self {
-        if !c.magnification { return Self::default(); }
+        if !c.magnification { return Self { spacing:c.dock_icon_spacing.min(20) as f32, ..Self::default() }; }
         Self { enabled: true, growth: c.magnification_scale.clamp(100, 200) as f32 / 100.0 - 1.0,
             reach: c.magnification_range.clamp(1, 4) as f32,
-            duration: c.magnification_ms.clamp(50, 500) as f32, displace: c.magnification_displace }
+            duration: c.magnification_ms.clamp(50, 500) as f32, displace: c.magnification_displace, stable:c.magnification_stable, spacing:c.dock_icon_spacing.min(20) as f32 }
     }
+
+    pub fn stable_active(self)->bool{self.enabled&&self.stable}
 
     pub fn rest_swell(self) -> f32 {
         if self.enabled { SWELL.max(30.0 * self.growth) } else { SWELL }
