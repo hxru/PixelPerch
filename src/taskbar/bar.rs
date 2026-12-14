@@ -674,15 +674,12 @@ impl Bar {
         // As its cells grow, keep the selected app near its original centre.
         let capacity_room=if self.lens_style.stable_active(){room*2.0}else{room};
         let capacity=self.dock_for((base_len+capacity_room).min(span),self.lens_style.rest_swell()+BUMP);
-        if self.lens_style.stable_active() && !self.full && room>0.0 && self.lens.on {
-            if let Some(h)=self.lens_anchor {
-                if let (Some(base),Some((r,_)))=(self.rest_centre(h),hits_of(&parts).into_iter().find(|(_,v)|*v==h)){
-                    let origin=(if vertical{dock.top-self.monitor.rect.top}else{dock.left-self.monitor.rect.left}) as f32/s+self.shoulder();
-                    let delta=((base-origin-along_centre(r,vertical))*s).round() as i32;
-                    if vertical{let d=delta.clamp(capacity.top-dock.top,(capacity.bottom-dock.bottom).max(capacity.top-dock.top));dock.top+=d;dock.bottom+=d;}
-                    else{let d=delta.clamp(capacity.left-dock.left,(capacity.right-dock.right).max(capacity.left-dock.left));dock.left+=d;dock.right+=d;}
-                }
-            }
+        if self.lens_style.stable_active() && !self.full && room>0.0 && self.lens.strength>0.0 {
+            let origin=(if vertical{dock.top-self.monitor.rect.top}else{dock.left-self.monitor.rect.left}) as f32/s+self.shoulder();
+            let offsets:Vec<(f32,f32)>=hits_of(&parts).into_iter().filter_map(|(r,h)|self.rest_centre(h).map(|base|(base,base-origin-along_centre(r,vertical)))).collect();
+            let delta=(anchor_offset(&offsets,self.lens.at)*s).round() as i32;
+            if vertical{let d=delta.clamp(capacity.top-dock.top,(capacity.bottom-dock.bottom).max(capacity.top-dock.top));dock.top+=d;dock.bottom+=d;}
+            else{let d=delta.clamp(capacity.left-dock.left,(capacity.right-dock.right).max(capacity.left-dock.left));dock.left+=d;dock.right+=d;}
         }
         let rest = self.dock_for(if self.lens_style.enabled { base_len } else { parts.len }, self.lens_style.rest_swell());
         self.rest = Some(rest);
@@ -800,11 +797,18 @@ impl Bar {
         if !self.lens_style.stable_active(){return actual;}
         if actual.is_some_and(|h|!is_app_hit(h)){return actual;}
         let s=self.monitor.scale;let x=x as f32/s;let y=y as f32/s;
+        let vertical=self.side.is_vertical();
         if let Some(h)=self.lens_anchor{
             if let Some((r,_))=self.hits.iter().find(|(_,v)|*v==h){
-                let margin=3.0;
-                if x>=r.x-margin && x<r.x+r.w+margin && y>=r.y && y<r.y+r.h{return Some(h);}
+                if near_cell(*r,x,y,vertical,3.0){return Some(h);}
             }
+        }
+        // Let zoom travel across the added gaps without flickering off.
+        // The real click hit test still excludes empty space.
+        if actual.is_none() && self.lens_style.spacing>0.0 {
+            let at=if vertical{y}else{x};
+            return self.hits.iter().filter(|(r,h)|is_app_hit(*h)&&near_cell(*r,x,y,vertical,self.lens_style.spacing/2.0+0.5))
+                .min_by(|(a,_),(b,_)|(along_centre(*a,vertical)-at).abs().total_cmp(&(along_centre(*b,vertical)-at).abs())).map(|(_,h)|*h);
         }
         actual
     }
@@ -970,6 +974,22 @@ fn hits_of(p: &DockParts) -> Vec<(RectF, BarHit)> {
 
 pub(super) fn is_app_hit(h:BarHit)->bool{matches!(h,BarHit::Start|BarHit::Search|BarHit::Task(_))}
 fn along_centre(r:RectF,vertical:bool)->f32{if vertical{r.y+r.h/2.0}else{r.x+r.w/2.0}}
+
+fn near_cell(r:RectF,x:f32,y:f32,vertical:bool,margin:f32)->bool{
+    if vertical{x>=r.x&&x<r.x+r.w&&y>=r.y-margin&&y<r.y+r.h+margin}
+    else{x>=r.x-margin&&x<r.x+r.w+margin&&y>=r.y&&y<r.y+r.h}
+}
+// Interpolate the correction between adjacent original icon centres.
+// Moving to another icon must not instantly jerk the whole dock sideways.
+fn anchor_offset(points:&[(f32,f32)],at:f32)->f32{
+    let Some(&(first,offset))=points.first()else{return 0.0;};
+    if at<=first{return offset;}
+    for pair in points.windows(2){
+        let (a,x)=pair[0];let (b,y)=pair[1];
+        if at<=b{return x+(y-x)*((at-a)/(b-a).max(1.0)).clamp(0.0,1.0);}
+    }
+    points.last().map_or(0.0,|p|p.1)
+}
 
 fn hit_at(hits: &[(RectF, BarHit)], x: f32, y: f32) -> Option<BarHit> {
     hits.iter().find(|(r, _)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).map(|(_, h)| *h)
@@ -1354,6 +1374,18 @@ mod tests {
         assert_eq!(chevron_glyph(Side::Left, false), right);
         assert_eq!(chevron_glyph(Side::Left, true), left);
         assert_eq!(chevron_glyph(Side::Right, false), left);
+    }
+
+    #[test]
+    fn anchor_moves_continuously_and_margin_follows_dock_axis(){
+        let pts=[(10.0,-8.0),(50.0,8.0)];
+        assert_eq!(anchor_offset(&pts,30.0),0.0);
+        assert_eq!(anchor_offset(&pts,0.0),-8.0);
+        assert_eq!(anchor_offset(&pts,60.0),8.0);
+        let r=RectF{x:10.0,y:10.0,w:30.0,h:30.0};
+        assert!(near_cell(r,8.0,20.0,false,3.0));
+        assert!(!near_cell(r,8.0,20.0,true,3.0));
+        assert!(near_cell(r,20.0,8.0,true,3.0));
     }
 
     #[test]

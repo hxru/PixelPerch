@@ -270,6 +270,7 @@ struct Host {
     /// Windows' quick settings had focus as the battery was pressed.
     quick_was_open: bool,
     click_lock: Option<ClickLock>,
+    click_canceled: bool,
     /// The network as its button last showed it.
     net: Net,
     /// The network's speed, while its popup shows.
@@ -517,6 +518,7 @@ impl Host {
             battery: crate::controls::system::battery(),
             quick_was_open: false,
             click_lock: None,
+            click_canceled: false,
             net: net::link(),
             speed: None,
             power: Vec::new(),
@@ -1204,7 +1206,7 @@ impl Host {
             WM_APP_NET => self.on_net_changed(),
             WM_TIMER if wp.0 == TIMER_NET => self.on_speed_timer(),
             // The end of a drag isn't a click.
-            WM_LBUTTONUP if self.end_press() => {self.click_lock=None;}
+            WM_LBUTTONUP if self.end_press() => {self.click_lock=None;self.click_canceled=false;}
             WM_CAPTURECHANGED => {
                 self.click_lock=None;
                 self.end_press();
@@ -1232,26 +1234,28 @@ impl Host {
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lp);
                 let hit=self.bars[i].hit(x,y);
+                self.click_canceled=false;
                 self.quick_was_open = matches!(hit, Some(BarHit::Battery | BarHit::Quick)) && quick::is_open();
                 self.click_lock=if self.bars[i].lens_style.stable_active(){hit.filter(|h|bar::is_app_hit(*h)).map(|hit|ClickLock{hwnd:hwnd.0 as isize,at:(x,y),hit,key:match hit{BarHit::Task(g)=>self.bar_groups(i).get(g).map(|v|v.key.clone()),_=>None}})}else{None};
                 self.on_press(i, x, y);
             }
             WM_MOUSEMOVE => {
                 let (x, y) = point(lp);
-                if wp.0 & MK_LBUTTON.0 as usize == 0 {
-                    self.press = None;self.click_lock=None;
-                } else if self.on_drag(i, x, y) {
-                    self.click_lock=None;
-                    return Some(LRESULT(0));
+                let stable=self.bars[i].lens_style.stable_active();
+                let held=wp.0 & MK_LBUTTON.0 as usize != 0;
+                if !held {self.press=None;self.click_lock=None;self.click_canceled=false;}
+                if stable && held {
+                    if self.on_drag(i,x,y){self.click_lock=None;self.move_lens(i,None);return Some(LRESULT(0));}
+                    if self.click_lock.as_ref().is_some_and(|l|l.hwnd==hwnd.0 as isize){return Some(LRESULT(0));}
                 }
-                if self.click_lock.as_ref().is_some_and(|l|l.hwnd==hwnd.0 as isize){return Some(LRESULT(0));}
                 let hit=self.bars[i].stable_hover(x,y);
                 let animate = !self.bars[i].lens_style.enabled || hit.is_some_and(bar::is_app_hit);
                 self.bars[i].lens_anchor=hit.filter(|h|bar::is_app_hit(*h));
                 self.move_lens(i, animate.then_some(if self.side.is_vertical() { y } else { x }));
-                self.set_hover(i,hit);
+                if !stable && held && self.on_drag(i,x,y){return Some(LRESULT(0));}
+                self.set_hover(i,if stable{hit}else{self.bars[i].hit(x,y)});
             }
-            WM_MOUSELEAVE => {self.click_lock=None;self.on_bar_left(i);}
+            WM_MOUSELEAVE => {if self.click_lock.take().is_some(){self.click_canceled=true;}self.on_bar_left(i);}
             WM_MOUSEHOVER => self.on_bar_hover(i),
             WM_LBUTTONDBLCLK => {
                 let (x, y) = point(lp);
@@ -1263,7 +1267,8 @@ impl Host {
                 self.tip.hide();
                 let (x, y) = point(lp);
                 let actual=self.bars[i].hit(x,y);
-                let hit=if let Some(lock)=self.click_lock.take(){
+                let canceled=std::mem::take(&mut self.click_canceled);
+                let hit=if canceled {self.click_lock=None;None} else if let Some(lock)=self.click_lock.take(){
                     let far=(x-lock.at.0).abs().max((y-lock.at.1).abs());
                     let tolerance=(6.0*self.bars[i].monitor.scale).ceil() as i32;
                     if lock.hwnd!=hwnd.0 as isize || (far>tolerance && actual!=Some(lock.hit)){None}
