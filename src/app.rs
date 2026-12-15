@@ -111,6 +111,8 @@ const LIVE_ART: f32 = 22.0;
 const LIVE_BARS_W: f32 = 19.5;
 const LIVE_BARS_H: f32 = 14.0;
 const LIVE_PAD: f32 = 7.0;
+// Keep lyrics clear of both the album art and the equalizer.
+const LIVE_LYRIC_GAP: f32 = 15.0;
 const WM_INPUT: u32 = 0x00FF;
 const WM_POWERBROADCAST: u32 = 0x0218;
 /// Cursor poll while the island is visible: hover dwell and monitor follow.
@@ -986,9 +988,9 @@ impl App {
                     };
                     let sh=2.0*crate::layout::shoulder_dip(&self.cfg.current.island,SizeClass::Collapsed);
                     // Art, both gaps, side padding, equaliser and shoulders.
-                    return Some((text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+20.0+sh+6.0).ceil());
+                    return Some((text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+2.0*LIVE_LYRIC_GAP+4.0+sh+6.0).ceil());
                 }
-            }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w);}
+            }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w+2.0*(LIVE_LYRIC_GAP-8.0));}
         }
         let (title, artist) = self.panels.iter().find_map(|p| p.compact_track())?;
         let title_width=104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0;
@@ -1314,8 +1316,8 @@ impl App {
                             None => p.icon('\u{E8D6}', r, 13.0, l.color),
                         }
                         if let Some(line) = lyric {
-                            let x = r.x + r.w + 8.0;
-                            let right = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - 8.0;
+                            let x = r.x + r.w + LIVE_LYRIC_GAP;
+                            let right = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - LIVE_LYRIC_GAP;
                             let w = right - x;
                             if w > 12.0 {
                                 let (dy, alpha) = match animation {

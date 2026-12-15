@@ -274,7 +274,12 @@ fn lyric_position(pos:u64,delay:i32)->u64{
     let delay=delay.clamp(-30_000,30_000);
     if delay>=0{pos.saturating_sub(delay as u64)}else{pos.saturating_add((-delay) as u64)}
 }
-fn offset_pill(ctl:RectF)->RectF{RectF{x:ctl.x+(ctl.w-100.0)/2.0,y:ctl.y+84.0,w:100.0,h:20.0}}
+// Align the delay pill to the actual volume slider, not the wider controls row.
+fn volume_bar_x_bounds(ctl: RectF) -> (f32, f32) { (ctl.x + 32.0, ctl.x + ctl.w - 10.0) }
+fn offset_pill(ctl:RectF)->RectF{
+    let (left,right)=volume_bar_x_bounds(ctl);
+    RectF{x:(left+right-100.0)/2.0,y:ctl.y+84.0,w:100.0,h:20.0}
+}
 fn offset_label(ms:i32)->String{
     if ms==0{"0.0s".into()}else{format!("{:+.1}s",ms as f32/1000.0)}
 }
@@ -418,8 +423,8 @@ impl MusicPanel {
         let icon = RectF { x: r.x + 4.0, y: y - 10.0, w: 20.0, h: 20.0 };
         p.icon(crate::controls::panel::volume_glyph(level, muted), icon, 12.0, theme.subtext);
         hits.push(HitRegion { rect: icon, action: Action::ToggleMute, drag: false });
-        let x = icon.x + icon.w + 8.0;
-        let bar = RectF { x, y: y - 6.0, w: r.x + r.w - 10.0 - x, h: 12.0 };
+        let (x,right) = volume_bar_x_bounds(r);
+        let bar = RectF { x, y: y - 6.0, w: right - x, h: 12.0 };
         p.slider(bar, level, if muted { theme.subtext } else { accent });
         // A taller grab area than the bar; x and width must match the bar.
         hits.push(HitRegion { rect: RectF { y: bar.y - 5.0, h: bar.h + 10.0, ..bar }, action: Action::VolumeBar, drag: true });
@@ -784,6 +789,8 @@ mod tests {
             assert!(pill.y>volume_hit_bottom);
             assert!(pill.y+pill.h<seek_hit_top);
             assert!(pill.x>=ctl.x && pill.x+pill.w<=ctl.x+ctl.w);
+            let (left,right)=volume_bar_x_bounds(ctl);
+            assert!((pill.x+pill.w/2.0-(left+right)/2.0).abs()<0.01);
         }
     }
     #[test]
