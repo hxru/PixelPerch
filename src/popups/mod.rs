@@ -28,7 +28,7 @@ pub enum PopupKind {
     Reminder { what: String, when: String },
     SmartReminder { id: u64, title: String, detail: String, actions: bool, type_icon: bool, duration_ms: u64 },
     /// `aumid`: the app it came from, opened by a click (empty: unknown).
-    Notification { app: String, title: String, aumid: String },
+    Notification { app: String, title: String, aumid: String, body: String },
     /// Something the Tools tab has done (or couldn't do).
     Note { glyph: char, title: String, detail: String },
 }
@@ -46,6 +46,7 @@ impl PopupKind {
             PopupKind::Timer { .. } => TIMER_MS,
             PopupKind::Reminder { .. } => REMINDER_MS,
             PopupKind::SmartReminder { duration_ms, .. } => *duration_ms,
+            PopupKind::Notification { body, .. } if !body.trim().is_empty() => 5000,
             PopupKind::Bluetooth { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
             _ => configured,
         }
@@ -73,6 +74,7 @@ impl PopupKind {
 
     /// `other` takes its place; two reminders both show.
     fn same_variant(&self, other: &PopupKind) -> bool {
+        if matches!(self, PopupKind::Notification { .. }) { return false; }
         discriminant(self) == discriminant(other) && (!self.can_wait() || self == other)
     }
 }
@@ -102,6 +104,8 @@ impl PopupQueue {
         if let Some(slot) = self.waiting.iter_mut().find(|(w, _)| w.same_variant(&k)) {
             *slot = (k, dur);
         } else {
+            // Limit bursts of chat popups; the notification panel still retains every message.
+            if matches!(k, PopupKind::Notification { .. }) && self.waiting.iter().filter(|(w,_)| matches!(w, PopupKind::Notification { .. })).count() >= 8 { return; }
             self.waiting.push_back((k, dur));
         }
     }
@@ -235,6 +239,22 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
 
     let text_x = tile.x + tile.w + 12.0;
     let text_w = r.x + r.w - 16.0 - text_x;
+    if let PopupKind::Notification { app, title, body, .. } = k {
+        if !body.trim().is_empty() {
+            let label=TextStyle { size: 11.0, weight: 500, color: theme.subtext, ..TextStyle::default() };
+            let sender=TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
+            let message=TextStyle { size: 12.0, color: theme.text, ellipsis: false, ..TextStyle::default() };
+            p.text(app, RectF { x:text_x,y:r.y+8.0,w:text_w,h:16.0 }, &label);
+            p.text(title, RectF { x:text_x,y:r.y+25.0,w:text_w,h:19.0 }, &sender);
+            let preview: String=body.chars().take(240).collect();
+            let preview=if body.chars().count()>240 { format!("{preview}…") } else { preview };
+            let area=RectF { x:text_x,y:r.y+46.0,w:text_w,h:(r.h-52.0).max(0.0) };
+            p.push_clip(area);
+            p.text(&preview,area,&message);
+            p.pop_clip();
+            return;
+        }
+    }
     let title = TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
     let sub = TextStyle { size: 12.0, weight: 400, color: theme.subtext, ..TextStyle::default() };
     p.text(&c.title, RectF { x: text_x, y: r.y + 10.0, w: text_w, h: 20.0 }, &title);

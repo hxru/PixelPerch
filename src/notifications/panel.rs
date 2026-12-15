@@ -118,7 +118,12 @@ impl NotifPanel {
         let known: HashSet<u32> = self.store.items.iter().map(|i| i.id).collect();
         let fresh = new_popups(&known, items, &ctx.cfg.notifications.muted_apps, self.primed, &|i| banners.contains(&i.id));
         if ctx.cfg.popups.notifications {
-            self.popups.extend(fresh.iter().map(|i| PopupKind::Notification { app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone() }));
+            let mut fresh=fresh;
+            fresh.sort_by_key(|i| i.at_ms);
+            self.popups.extend(fresh.iter().map(|i| PopupKind::Notification {
+                app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone(),
+                body: if ctx.cfg.notifications.message_preview { i.body.clone() } else { String::new() },
+            }));
         }
         if !fresh.is_empty() && !self.is_open {
             self.unread = true;

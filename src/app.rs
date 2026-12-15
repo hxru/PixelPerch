@@ -1004,6 +1004,11 @@ impl App {
         let mut target = island_rect(self.island_area(), self.monitor.scale, &self.lyric_island(), size);
         if size == SizeClass::Popup {
             if let Some(PopupKind::SmartReminder {actions,..})=kind {target.bottom=target.top+(crate::reminders::popup_height(*actions)*self.monitor.scale).round() as i32;}
+            if let Some(PopupKind::Notification {body,..})=kind {
+                if !body.trim().is_empty() {
+                    target.bottom=target.top+(100.0*self.monitor.scale).round() as i32;
+                }
+            }
         }
         if size == SizeClass::Level && self.music_volume(kind) {
             let width = (self.lyric_island().collapsed_w.max(330.0) * self.monitor.scale).round() as i32;
@@ -2640,7 +2645,7 @@ mod tests {
     }
 
     fn notice(aumid: &str) -> PopupKind {
-        PopupKind::Notification { app: "App".into(), title: "Hi".into(), aumid: aumid.into() }
+        PopupKind::Notification { app: "App".into(), title: "Hi".into(), aumid: aumid.into(), body: String::new() }
     }
 
     #[test]

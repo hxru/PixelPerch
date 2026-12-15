@@ -34,11 +34,15 @@ thread_local! {
 pub fn create() -> Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
+        // Use the same embedded application icon as the tray and executable.
+        let icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default();
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
+            hIcon: icon,
+            hIconSm: icon,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: CLASS_NAME,
             ..Default::default()
@@ -60,6 +64,11 @@ pub fn create() -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        if !icon.0.is_null() {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_SETICON};
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(0)), Some(LPARAM(icon.0 as isize)));
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(1)), Some(LPARAM(icon.0 as isize)));
+        }
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
         // Desktop windows must opt in before the compositor's host-backdrop
         // (blurred glass) brush shows anything but its flat fallback colour.

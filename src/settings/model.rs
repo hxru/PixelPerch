@@ -536,6 +536,8 @@ pub fn pages() -> Vec<Page> {
                     k!("Turn off an app's banners in Windows to see it only here"),
                     toggle("notifications", "without_banners", |c| c.notifications.without_banners),
                 ),
+                row("Show Message Preview", "Show sender and message text when Windows provides them", toggle("notifications", "message_preview", |c| c.notifications.message_preview)),
+                row("Notch notification popups", "Turn off for Windows-only banners", toggle("popups", "notifications", |c| c.popups.notifications)),
                 row(k!("Muted apps"), k!("These never pop up"), Control::Muted),
             ],
         },
