@@ -399,12 +399,33 @@ fn wants_art_retry(st: &mut State) -> bool {
     due
 }
 
+/// Apple Music for Windows puts "Artist — Album" in the artist and leaves
+/// the album empty, which hides the song from the lyrics search. Only spaced
+/// em or en dashes split it, so a name like "AC-DC" stays whole.
+const APPLE_MUSIC_ID: &str = "applemusic";
+const APPLE_SEPARATORS: [&str; 2] = [" \u{2014} ", " \u{2013} "];
+
+/// The artist and album, told apart when the app ran them together.
+fn artist_and_album(app_id: &str, artist: &str, album: &str) -> (String, String) {
+    let whole = (artist.to_string(), album.to_string());
+    if !album.is_empty() || !app_id.to_ascii_lowercase().contains(APPLE_MUSIC_ID) {
+        return whole;
+    }
+    APPLE_SEPARATORS
+        .iter()
+        .find_map(|sep| artist.split_once(sep))
+        .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+        .filter(|(a, _)| !a.is_empty())
+        .unwrap_or(whole)
+}
+
 fn snapshot(st: &mut State, i: usize) -> Option<MediaSnapshot> {
     let t = &st.sessions[i];
     let props = t.session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = props.Title().map(|h| h.to_string_lossy()).unwrap_or_default();
     let artist = props.Artist().map(|h| h.to_string_lossy()).unwrap_or_default();
     let album = props.AlbumTitle().map(|h| h.to_string_lossy()).unwrap_or_default();
+    let (artist, album) = artist_and_album(&t.id, &artist, &album);
     let info = t.session.GetPlaybackInfo().ok();
     let rate = info.as_ref().and_then(|p| p.PlaybackRate().ok()).and_then(|r| r.Value().ok()).unwrap_or(1.0);
     let (position_ms, duration_ms, updated_at_ms) = match t.session.GetTimelineProperties() {
@@ -465,4 +486,29 @@ fn read_thumbnail(props: &windows::Media::Control::GlobalSystemMediaTransportCon
     let mut buf = vec![0u8; n as usize];
     reader.ReadBytes(&mut buf).ok()?;
     Some(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APPLE: &str = "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App";
+
+    #[test]
+    fn apple_music_artist_and_album_are_told_apart() {
+        // Apple Music for Windows sends "Artist — Album" as the artist and
+        // leaves the album empty.
+        let got = artist_and_album(APPLE, "Queen \u{2014} A Night at the Opera", "");
+        assert_eq!(got, ("Queen".to_string(), "A Night at the Opera".to_string()));
+        let got = artist_and_album(APPLE, "Queen \u{2013} Jazz", "");
+        assert_eq!(got, ("Queen".to_string(), "Jazz".to_string()));
+    }
+
+    #[test]
+    fn other_artists_and_apps_are_left_as_they_are() {
+        let keep = |id: &str, a: &str, b: &str| artist_and_album(id, a, b) == (a.to_string(), b.to_string());
+        assert!(keep(APPLE, "AC-DC", ""));
+        assert!(keep(APPLE, "Queen \u{2014} Live", "Live Killers"));
+        assert!(keep("Spotify.exe", "Queen \u{2014} Jazz", ""));
+    }
 }
