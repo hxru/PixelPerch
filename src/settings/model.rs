@@ -37,6 +37,7 @@ pub enum Control {
     Skipped,
     /// Muted apps as chips; × unmutes.
     Muted,
+    WindowsNotifications,
     /// Data folder path and buttons.
     DataFolder,
     /// The version, whether there is a newer one, and a button.
@@ -532,12 +533,13 @@ pub fn pages() -> Vec<Page> {
             rows: vec![
                 row(k!("Show notifications"), k!("Mirror Windows notifications in the island"), toggle("notifications", "enabled", |c| c.notifications.enabled)),
                 row(
-                    k!("Pop up when Windows' banners are off"),
-                    k!("Turn off an app's banners in Windows to see it only here"),
+                    "Notch Only (Windows banners off)",
+                    "Disable app banners in Windows settings; keep notifications enabled",
                     toggle("notifications", "without_banners", |c| c.notifications.without_banners),
                 ),
                 row("Show Message Preview", "Show sender and message text when Windows provides them", toggle("notifications", "message_preview", |c| c.notifications.message_preview)),
-                row("Notch notification popups", "Turn off for Windows-only banners", toggle("popups", "notifications", |c| c.popups.notifications)),
+                row("Notch notification popups", "Off = Windows Only; on = Notch + Windows unless banners are off", toggle("popups", "notifications", |c| c.popups.notifications)),
+                row("Windows notification settings", "Manage individual app banners", Control::WindowsNotifications),
                 row(k!("Muted apps"), k!("These never pop up"), Control::Muted),
             ],
         },

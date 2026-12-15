@@ -39,6 +39,7 @@ pub const WM_APP_APPBAR: u32 = WM_APP + 12;
 pub const WM_APP_PINS: u32 = WM_APP + 13;
 /// The network connection changed, for the dock's network button.
 pub const WM_APP_NET: u32 = WM_APP + 14;
+pub const WM_APP_CONFIG_REFRESH: u32 = WM_APP + 15;
 
 #[derive(Debug)]
 pub enum AppEvent {

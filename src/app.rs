@@ -952,7 +952,7 @@ impl App {
     fn rest_changed(&self) -> bool {
         let closed = self.size != SizeClass::Expanded && !self.size.is_popup();
         closed && !self.paused && self.presence != Presence::Hidden && (self.size != self.rest_size()
-            || (self.size == SizeClass::Collapsed && self.target_rect.width() != (self.lyric_island().collapsed_w * self.monitor.scale).round() as i32))
+            || self.target_rect != self.popup_target(self.size,None))
     }
 
     /// The closed island takes its new size.
@@ -971,7 +971,7 @@ impl App {
         let desired=self.popup_target(SizeClass::Collapsed,None);
         let old=self.target_rect;
         let diff=desired.width()-old.width();
-        if diff==0{return;}
+        if diff==0{if desired!=old{self.restore_closed(false);}return;}
         let width=lyric_width_step(old.width(),desired.width());
         let center=desired.left+desired.width()/2;
         let target=RectI{left:center-width/2,right:center-width/2+width,..desired};
@@ -1006,7 +1006,7 @@ impl App {
             if let Some(PopupKind::SmartReminder {actions,..})=kind {target.bottom=target.top+(crate::reminders::popup_height(*actions)*self.monitor.scale).round() as i32;}
             if let Some(PopupKind::Notification {body,..})=kind {
                 if !body.trim().is_empty() {
-                    target.bottom=target.top+(100.0*self.monitor.scale).round() as i32;
+                    target.bottom=target.top+(popup::notification_height(body)*self.monitor.scale).round() as i32;
                 }
             }
         }
@@ -2016,6 +2016,7 @@ impl App {
                 let y=((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 if !self.target_rect.contains(x,y) { Some(LRESULT(-1)) } else { None }
             }
+            crate::events::WM_APP_CONFIG_REFRESH => { self.reload_config(); Some(LRESULT(0)) }
             WM_APP_EVENT => {
                 while let Ok(e) = self.rx.try_recv() {
                     self.on_event(e);

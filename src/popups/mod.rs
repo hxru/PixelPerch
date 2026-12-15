@@ -216,6 +216,34 @@ fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent) {
 }
 
 /// Draws a popup filling `r` (the island at the popup's size).
+pub fn notification_lines(body: &str) -> Vec<String> {
+    let mut lines=Vec::new();
+    let mut line=String::new();
+    let mut truncated=false;
+    for word in body.split_whitespace() {
+        if !line.is_empty() && line.chars().count()+1+word.chars().count()>40 {
+            lines.push(std::mem::take(&mut line));
+        }
+        if lines.len()>=3 { truncated=true; break; }
+        if !line.is_empty() { line.push(' '); }
+        for ch in word.chars() {
+            if line.chars().count()>=40 {
+                lines.push(std::mem::take(&mut line));
+                if lines.len()>=3 { truncated=true; break; }
+            }
+            line.push(ch);
+        }
+        if truncated { break; }
+    }
+    if !line.is_empty() && lines.len()<3 { lines.push(line); }
+    if truncated { if let Some(last)=lines.last_mut() { last.push('…'); } }
+    lines
+}
+
+pub fn notification_height(body: &str) -> f32 {
+    46.0+16.0*notification_lines(body).len().max(1) as f32
+}
+
 pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
     let c = popup_content(k);
     if k.size() == SizeClass::Level {
@@ -243,15 +271,13 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
         if !body.trim().is_empty() {
             let label=TextStyle { size: 11.0, weight: 500, color: theme.subtext, ..TextStyle::default() };
             let sender=TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
-            let message=TextStyle { size: 12.0, color: theme.text, ellipsis: false, ..TextStyle::default() };
-            p.text(app, RectF { x:text_x,y:r.y+8.0,w:text_w,h:16.0 }, &label);
-            p.text(title, RectF { x:text_x,y:r.y+25.0,w:text_w,h:19.0 }, &sender);
-            let preview: String=body.chars().take(240).collect();
-            let preview=if body.chars().count()>240 { format!("{preview}…") } else { preview };
-            let area=RectF { x:text_x,y:r.y+46.0,w:text_w,h:(r.h-52.0).max(0.0) };
-            p.push_clip(area);
-            p.text(&preview,area,&message);
-            p.pop_clip();
+            let message=TextStyle { size: 13.0, color: theme.text, ..TextStyle::default() };
+            // Keep any server/channel context supplied by the original toast.
+            p.text(app, RectF { x:text_x,y:r.y+6.0,w:text_w,h:15.0 }, &label);
+            p.text(title, RectF { x:text_x,y:r.y+21.0,w:text_w,h:17.0 }, &sender);
+            for (i,line) in notification_lines(body).iter().enumerate() {
+                p.text(line,RectF{x:text_x,y:r.y+39.0+i as f32*16.0,w:text_w,h:16.0},&message);
+            }
             return;
         }
     }
@@ -264,6 +290,14 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_are_compact_and_bounded() {
+        assert_eq!(notification_height("Hi"),62.0);
+        assert_eq!(notification_lines(&"word ".repeat(100)).len(),3);
+        assert!(notification_lines(&"x".repeat(300)).last().unwrap().ends_with('…'));
+        assert_eq!(notification_height(&"word ".repeat(100)),94.0);
+    }
 
     #[test]
     fn volume_content_shows_percent_and_mute_glyph() {

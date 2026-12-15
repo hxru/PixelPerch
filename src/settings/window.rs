@@ -99,6 +99,7 @@ enum Hit {
     Unskip(String),
     OpenData,
     OpenConfig,
+    WindowsNotifications,
     Project,
     CustomProject,
     UpstreamReleases,
@@ -580,6 +581,7 @@ impl Win {
                 self.write("clipboard", "skip_apps", &toml_array(&list));
             }
             Hit::OpenData => shell_open(&config::data_dir().to_string_lossy()),
+            Hit::WindowsNotifications => shell_open("ms-settings:notifications"),
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
             Hit::CustomProject => shell_open(crate::update::CUSTOM_PROJECT),
@@ -711,6 +713,9 @@ impl Win {
                     self.retitle();
                 }
                 self.view.cfg = c;
+                if let Ok(hwnd)=unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(crate::window::overlay::CLASS_NAME,None) } {
+                    unsafe { let _=windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(hwnd),crate::events::WM_APP_CONFIG_REFRESH,WPARAM(0),LPARAM(0)); }
+                }
             }
             Err(e) => log::debug(&format!("settings: {e}")),
         }
@@ -875,6 +880,7 @@ impl View {
             Control::Toggle { .. } | Control::Panel(_) => widgets::SWITCH_W,
             Control::Choice { options, .. } => widgets::segments_width(p, &labels(options)),
             Control::Slider { .. } => SLIDER_W + VALUE_W,
+            Control::WindowsNotifications => 84.0,
             _ => 0.0,
         }
     }
@@ -912,6 +918,12 @@ impl View {
             }
             Control::Slider { .. } => self.draw_slider(p, right, cy, i, row, hits),
             Control::Themes => self.draw_themes(p, r, hits),
+            Control::WindowsNotifications => {
+                let button=RectF{x:right-76.0,y:cy-14.0,w:76.0,h:28.0};
+                p.round_rect(button,8.0,faint(0x18));
+                p.text("Open",button,&TextStyle{size:12.0,align:Align::Center,..TextStyle::default()});
+                hits.push((button,Hit::WindowsNotifications));
+            }
             Control::Muted => {
                 let hint = tr("None. Use the bell-off button on a notification to mute its app.");
                 self.draw_chips(p, r, &self.cfg.notifications.muted_apps, hint, Hit::Unmute, hits);

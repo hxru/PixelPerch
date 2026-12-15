@@ -69,6 +69,8 @@ pub struct IslandVisual {
     content_after: Option<Vector3>,
     /// The island's size as last set.
     shape_size: Vector2,
+    shape_hang: Option<Edge>,
+    shape_shoulder: f32,
     /// How long its animations take next to the usual ones.
     pace: f32,
 }
@@ -233,6 +235,8 @@ impl IslandVisual {
             content_from_island: false,
             content_after: None,
             shape_size: Vector2 { x: 0.0, y: 0.0 },
+            shape_hang: None,
+            shape_shoulder: 0.0,
             pace: 1.0,
         })
     }
@@ -325,6 +329,9 @@ impl IslandVisual {
         let off3 = Vector3 { x: offset.x, y: offset.y, z: 0.0 };
         let (geo_off, geo_size) = body_clip(hang, size, radius, shoulder);
         let sh = if hang.is_some() { shoulder } else { 0.0 };
+        let animate=animate && self.shape_hang==hang && (self.shape_shoulder-sh).abs()<0.01;
+        self.shape_hang=hang;
+        self.shape_shoulder=sh;
         self.shoulders.set_size(hang.unwrap_or(Edge::Top), sh)?;
         if self.content_from_island {
             let shrinks = animate && size.x * size.y < self.shape_size.x * self.shape_size.y;
