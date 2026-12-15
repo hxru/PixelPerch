@@ -241,10 +241,12 @@ mod tests {
     #[test]
     fn the_idle_island_is_never_larger_than_the_closed_one() {
         let floating = IslandCfg { shape: Shape::Floating, ..IslandCfg::default() };
-        assert_eq!(island_size_dip(&floating, SizeClass::Idle), (148.0, 30.0));
-        assert_eq!(island_size_dip(&IslandCfg::default(), SizeClass::Idle), (172.0, 30.0));
+        assert_eq!(island_size_dip(&floating, SizeClass::Idle), (148.0, 34.0));
+        assert_eq!(island_size_dip(&IslandCfg::default(), SizeClass::Idle), (172.0, 34.0));
         let small = IslandCfg { collapsed_w: 140.0, collapsed_h: 26.0, ..floating };
         assert_eq!(island_size_dip(&small, SizeClass::Idle), (140.0, 26.0));
+        let tall = IslandCfg { collapsed_h: 44.0, ..IslandCfg::default() };
+        assert_eq!(island_size_dip(&tall, SizeClass::Idle), (172.0, 44.0));
     }
 
     #[test]

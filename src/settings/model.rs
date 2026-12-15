@@ -533,8 +533,8 @@ pub fn pages() -> Vec<Page> {
             rows: vec![
                 row(k!("Show notifications"), k!("Mirror Windows notifications in the island"), toggle("notifications", "enabled", |c| c.notifications.enabled)),
                 row(
-                    "Notch Only (Windows banners off)",
-                    "Disable app banners in Windows settings; keep notifications enabled",
+                    k!("Pop up when Windows' banners are off"),
+                    k!("Turn off an app's banners in Windows to see it only here"),
                     toggle("notifications", "without_banners", |c| c.notifications.without_banners),
                 ),
                 row("Show Message Preview", "Show sender and message text when Windows provides them", toggle("notifications", "message_preview", |c| c.notifications.message_preview)),
