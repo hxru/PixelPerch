@@ -828,6 +828,7 @@ pub struct CustomCfg {
     pub lyrics_max_width: u32,
     pub lyrics_adaptive_width: bool,
     pub lyrics_animation: LyricAnimation,
+    pub music_content_spacing: u32,
     pub notification_indicator: bool,
     pub indicator_style: IndicatorStyle,
     pub indicator_animation: IndicatorAnimation,
@@ -839,7 +840,7 @@ pub struct CustomCfg {
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, music_only: true, lyrics_only_width: true, lyrics_max_width: 350, lyrics_adaptive_width: true, lyrics_animation: LyricAnimation::Fade, notification_indicator: true, indicator_style: IndicatorStyle::Dot, indicator_animation: IndicatorAnimation::Breathing, indicator_color: IndicatorColor::Accent, indicator_custom_color: Rgba(174,156,255,255), indicator_size: 6, indicator_duration: 3.0 }
+        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, music_only: true, lyrics_only_width: true, lyrics_max_width: 350, lyrics_adaptive_width: true, lyrics_animation: LyricAnimation::Fade, music_content_spacing: 15, notification_indicator: true, indicator_style: IndicatorStyle::Dot, indicator_animation: IndicatorAnimation::Breathing, indicator_color: IndicatorColor::Accent, indicator_custom_color: Rgba(174,156,255,255), indicator_size: 6, indicator_duration: 3.0 }
     }
 }
 

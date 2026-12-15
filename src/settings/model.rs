@@ -578,6 +578,7 @@ fn custom_page() -> Page {
             row("Adaptive Lyrics Width", "Fit the current lyric automatically", toggle("custom", "lyrics_adaptive_width", |c| c.custom.lyrics_adaptive_width)),
             row("Maximum lyrics width", "Manual limit when Adaptive Lyrics Width is off", slider("custom", "lyrics_max_width", 220.0, 500.0, 10.0, " DIP", |c| c.custom.lyrics_max_width.clamp(220, 500) as f32)),
             row("Lyrics animation", "", Control::Choice { table: "custom", key: "lyrics_animation", options: &[("fade", "Fade"), ("slide", "Slide"), ("none", "None")], get: |c| c.custom.lyrics_animation.name() }),
+            row("Music Content Spacing", "Space between album art, song title or lyrics, and equalizer", slider("custom", "music_content_spacing", 5.0, 30.0, 1.0, " DIP", |c| c.custom.music_content_spacing.clamp(5,30) as f32)),
             row("Show Notification Indicator", "Only changes the closed notch; popups and history stay enabled", toggle("custom", "notification_indicator", |c| c.custom.notification_indicator)).apart(),
             row("Indicator Style", "", Control::Choice { table: "custom", key: "indicator_style", options: &[("hidden","Hidden"),("count","Count"),("dot","Minimal Dot"),("outline","Outline Count"),("glow","Subtle Glow")], get: |c| c.custom.indicator_style.name() }),
             row("Indicator Animation", "", Control::Choice { table: "custom", key: "indicator_animation", options: &[("static","Static"),("fade","Fade"),("breathing","Breathing")], get: |c| c.custom.indicator_animation.name() }),

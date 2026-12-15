@@ -111,8 +111,9 @@ const LIVE_ART: f32 = 22.0;
 const LIVE_BARS_W: f32 = 19.5;
 const LIVE_BARS_H: f32 = 14.0;
 const LIVE_PAD: f32 = 7.0;
-// Keep lyrics clear of both the album art and the equalizer.
-const LIVE_LYRIC_GAP: f32 = 15.0;
+// The original spacing, used as the baseline for width compensation.
+const LIVE_BASE_GAP: f32 = 8.0;
+fn music_spacing(c: &config::CustomCfg) -> f32 { c.music_content_spacing.clamp(5,30) as f32 }
 const WM_INPUT: u32 = 0x00FF;
 const WM_POWERBROADCAST: u32 = 0x0218;
 /// Cursor poll while the island is visible: hover dwell and monitor follow.
@@ -977,6 +978,7 @@ impl App {
     }
 
     fn lyrics_width(&self) -> Option<f32> {
+        let gap = music_spacing(&self.cfg.current.custom);
         if self.cfg.current.custom.live_lyrics {
             if self.adaptive_lyrics(){
                 if let Some(line)=self.panels.iter().find_map(|p|p.compact_lyric(Self::now_ms())){
@@ -988,14 +990,17 @@ impl App {
                     };
                     let sh=2.0*crate::layout::shoulder_dip(&self.cfg.current.island,SizeClass::Collapsed);
                     // Art, both gaps, side padding, equaliser and shoulders.
-                    return Some((text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+2.0*LIVE_LYRIC_GAP+4.0+sh+6.0).ceil());
+                    return Some((text+2.0*LIVE_PAD+LIVE_ART+LIVE_BARS_W+2.0*gap+4.0+sh+6.0).ceil());
                 }
-            }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w+2.0*(LIVE_LYRIC_GAP-8.0));}
+            }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w+2.0*(gap-LIVE_BASE_GAP));}
         }
         let (title, artist) = self.panels.iter().find_map(|p| p.compact_track())?;
-        let title_width=104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0;
-        // Only actual lyrics may use the full adaptive monitor width.
-        Some(if self.cfg.current.custom.lyrics_only_width { title_width.min(self.cfg.current.island.collapsed_w) } else { title_width.min(self.manual_lyrics_limit()) })
+        let extra = 2.0*(gap-LIVE_BASE_GAP).max(0.0);
+        let title_width=104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0 + extra;
+        // Preserve the normal title width policy, allowing only the requested spacing extra.
+        let normal = self.cfg.current.island.collapsed_w;
+        let cap = if self.cfg.current.custom.lyrics_only_width { normal } else { self.manual_lyrics_limit() };
+        Some(title_width.min(cap).max(normal).max((normal+extra).min(self.manual_lyrics_limit())))
     }
 
     fn manual_lyrics_limit(&self)->f32{
@@ -1253,6 +1258,7 @@ impl App {
         let animation = self.cfg.current.custom.lyrics_animation;
         let lyric_age=now.saturating_sub(self.lyric_changed_at);
         let adaptive=self.adaptive_lyrics();
+        let gap=music_spacing(&self.cfg.current.custom);
         let unread = self.panels.iter().any(|p| p.strip_indicator().is_some_and(|i| i.badge.is_some()));
         if unread { self.indicator_since.get_or_insert(now); } else { self.indicator_since=None; }
         let age=now.saturating_sub(self.indicator_since.unwrap_or(now));
@@ -1316,8 +1322,8 @@ impl App {
                             None => p.icon('\u{E8D6}', r, 13.0, l.color),
                         }
                         if let Some(line) = lyric {
-                            let x = r.x + r.w + LIVE_LYRIC_GAP;
-                            let right = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - LIVE_LYRIC_GAP;
+                            let x = r.x + r.w + gap;
+                            let right = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - gap;
                             let w = right - x;
                             if w > 12.0 {
                                 let (dy, alpha) = match animation {
@@ -1338,8 +1344,8 @@ impl App {
                                 }else{p.text(line,viewport,&st);}
                             }
                         } else if let Some((title, artist)) = &track {
-                            let x = r.x + r.w + 8.0;
-                            let w = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - 8.0 - x;
+                            let x = r.x + r.w + gap;
+                            let w = full.x + full.w - LIVE_PAD - 4.0 - LIVE_BARS_W - gap - x;
                             if w > 12.0 {
                                 let title_style = TextStyle { size: 11.5, weight: 600, color: theme.text, align: crate::ui::painter::Align::Center, ..TextStyle::default() };
                                 let artist_style = TextStyle { size: 10.0, color: theme.subtext, ..title_style };
