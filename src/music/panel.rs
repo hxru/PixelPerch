@@ -274,7 +274,7 @@ fn lyric_position(pos:u64,delay:i32)->u64{
     let delay=delay.clamp(-30_000,30_000);
     if delay>=0{pos.saturating_sub(delay as u64)}else{pos.saturating_add((-delay) as u64)}
 }
-fn offset_pill(ctl:RectF)->RectF{RectF{x:ctl.x+(ctl.w-150.0)/2.0,y:ctl.y+84.0,w:150.0,h:20.0}}
+fn offset_pill(ctl:RectF)->RectF{RectF{x:ctl.x+(ctl.w-100.0)/2.0,y:ctl.y+84.0,w:100.0,h:20.0}}
 fn offset_label(ms:i32)->String{
     if ms==0{"0.0s".into()}else{format!("{:+.1}s",ms as f32/1000.0)}
 }
@@ -413,8 +413,8 @@ impl MusicPanel {
         let c=theme.text;
         p.round_rect(pill,10.0,Rgba(c.0,c.1,c.2,0x19));
         let st=TextStyle{size:10.5,weight:600,color:theme.subtext,align:Align::Center,..Default::default()};
-        for (i,(label,delta)) in [("−1".to_string(),-1000),("−.1".to_string(),-100),(offset_label(self.offset(key)),0),("+.1".to_string(),100),("+1".to_string(),1000)].into_iter().enumerate(){
-            let (x,w)=match i{0=>(pill.x,26.0),1=>(pill.x+26.0,26.0),2=>(pill.x+52.0,46.0),3=>(pill.x+98.0,26.0),_=>(pill.x+124.0,26.0)};
+        for (i,(label,delta)) in [("−".to_string(),-100),(offset_label(self.offset(key)),0),("+".to_string(),100)].into_iter().enumerate(){
+            let (x,w)=match i{0=>(pill.x,26.0),1=>(pill.x+26.0,48.0),_=>(pill.x+74.0,26.0)};
             let r=RectF{x,y:pill.y,w,h:pill.h};
             p.text(&label,r,&st);
             hits.push(HitRegion{rect:r,action:Action::LyricsDelay(delta),drag:false});

@@ -87,6 +87,7 @@ const TIMER_KEYS: usize = 10;
 const TIMER_AREA: usize = 13;
 const TIMER_LYRICS: usize = 14;
 const TIMER_REMINDERS: usize = 15;
+const TIMER_LYRIC_REPEAT: usize = 16;
 const LYRIC_TRANSITION_MS: u64 = 180;
 const AREA_AGAIN_MS: u32 = 400;
 /// Room between a bar along the top and the island below it (DIP): more
@@ -139,6 +140,7 @@ pub struct App {
     smart: SmartPill,
     smart_region: bool,
     smart_open_press: bool,
+    lyric_repeat: Option<(i32, Option<(String,String)>)>,
     lyric_measure: std::cell::RefCell<Option<(String,f32)>>,
     lyric_line: Option<String>,
     lyric_changed_at: u64,
@@ -363,6 +365,7 @@ impl App {
             smart: SmartPill::default(),
             smart_region: false,
             smart_open_press: false,
+            lyric_repeat: None,
             lyric_measure: std::cell::RefCell::new(None),
             lyric_line: None,
             lyric_changed_at: 0,
@@ -1341,7 +1344,16 @@ impl App {
         let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
     }
 
+    fn stop_lyric_repeat(&mut self) {
+        self.lyric_repeat = None;
+        unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRIC_REPEAT); }
+    }
+
     fn collapse(&mut self) {
+        if self.lyric_repeat.is_some() {
+            self.stop_lyric_repeat();
+            unsafe { let _ = ReleaseCapture(); }
+        }
         self.collapse_pending = false;
         self.held_until = None;
         self.smart_open_press=false;
@@ -2044,6 +2056,17 @@ impl App {
             WM_LBUTTONDOWN => {
                 self.smart_open_press=false;
                 let (x, y) = self.dip_from_lparam(lparam);
+                if self.size == SizeClass::Expanded && self.panels[self.active].id()==PanelId::Music {
+                    if let Some(Action::LyricsDelay(delta)) = hit_test(&self.hits,x,y).map(|h|h.action.clone()) {
+                        if delta != 0 {
+                            let track=self.panels[self.active].compact_track();
+                            self.lyric_repeat=Some((delta,track));
+                            unsafe { SetCapture(self.hwnd()); SetTimer(Some(self.hwnd()),TIMER_LYRIC_REPEAT,400,None); }
+                            self.panel_action(&Action::LyricsDelay(delta));
+                            return Some(LRESULT(0));
+                        }
+                    }
+                }
                 // A mouse may drag a tab; a finger swipes between them.
                 if self.size == SizeClass::Expanded && y < TAB_ROW_HEIGHT && !touch::from_finger() {
                     if let Some(Action::SelectTab(id)) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
@@ -2199,6 +2222,10 @@ impl App {
                 let (sx, sy) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
                 let s = self.monitor.scale;
                 let (x, y) = ((sx - self.target_rect.left) as f32 / s, (sy - self.target_rect.top) as f32 / s);
+                if delta != 0 && matches!(hit_test(&self.hits,x,y).map(|h| &h.action),Some(Action::LyricsDelay(0))) {
+                    self.panel_action(&Action::LyricsDelay(delta.signum()*1000));
+                    return Some(LRESULT(0));
+                }
                 // Over the tabs it goes from tab to tab: down is the next one.
                 if y < TAB_ROW_HEIGHT {
                     self.turn_tabs(-delta);
@@ -2235,6 +2262,7 @@ impl App {
             }
             // Taken away (another window came up): no button-up follows.
             WM_CAPTURECHANGED => {
+                self.stop_lyric_repeat();
                 self.smart_open_press=false;
                 self.end_tab_drag();
                 self.pressed_in = false;
@@ -2309,6 +2337,12 @@ impl App {
                     self.brightness_primed = true;
                 }
                 Some(LRESULT(1))
+            }
+            WM_LBUTTONUP if self.lyric_repeat.is_some() => {
+                self.stop_lyric_repeat();
+                unsafe { let _ = ReleaseCapture(); }
+                if !self.cursor_inside() { self.schedule_collapse(); }
+                Some(LRESULT(0))
             }
             WM_LBUTTONUP if self.smart_open_press=>{
                 self.smart_open_press=false;
@@ -2416,6 +2450,20 @@ impl App {
             }
             WM_TIMER if wparam.0 == TIMER_REMINDERS => {
                 self.tick_reminders();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_LYRIC_REPEAT => {
+                if let Some((delta,track)) = self.lyric_repeat.clone() {
+                    if self.size==SizeClass::Expanded && self.panels[self.active].id()==PanelId::Music
+                        && self.panels[self.active].compact_track()==track
+                        && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.0 as i32) } < 0 {
+                        self.panel_action(&Action::LyricsDelay(delta.signum()*1000));
+                        unsafe { SetTimer(Some(self.hwnd()),TIMER_LYRIC_REPEAT,180,None); }
+                    } else {
+                        self.stop_lyric_repeat();
+                        unsafe { let _ = ReleaseCapture(); }
+                    }
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_LYRICS => {
