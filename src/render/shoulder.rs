@@ -137,6 +137,32 @@ fn joined_piece(edge: Edge, s: f32, first: bool) -> Vec<Vector2> {
     }).collect()
 }
 
+/// A single continuous outline for the top notch. No internal seams and
+/// no overlapping glass layers. Fixed topology allows compositor path morphs.
+fn top_outline(size: Vector2, radius: f32, shoulder: f32) -> Vec<Vector2> {
+    let w=size.x.max(1.0);
+    let h=size.y.max(1.0);
+    let s=shoulder.max(0.0).min(w/4.0).min(h/2.0);
+    let r=radius.max(0.0).min((w-2.0*s)/2.0).min(h-s);
+    let mut pts=vec![Vector2{x:0.0,y:0.0},Vector2{x:w,y:0.0}];
+    const N: usize=24;
+    let mut arc=|cx:f32,cy:f32,rad:f32,start:f32,end:f32| {
+        for i in 0..=N {
+            let t=start+(end-start)*i as f32/N as f32;
+            pts.push(Vector2{x:(cx+rad*t.cos()).clamp(0.0,w),y:(cy+rad*t.sin()).clamp(0.0,h)});
+        }
+    };
+    arc(w,s,s,-FRAC_PI_2,-std::f32::consts::PI);
+    arc(w-s-r,h-r,r,0.0,FRAC_PI_2);
+    arc(s+r,h-r,r,FRAC_PI_2,std::f32::consts::PI);
+    arc(0.0,s,s,0.0,-FRAC_PI_2);
+    pts
+}
+
+pub fn top_path(factory: &ID2D1Factory1,size:Vector2,radius:f32,shoulder:f32) -> Result<CompositionPath> {
+    path(factory,&top_outline(size,radius,shoulder))
+}
+
 fn path(factory: &ID2D1Factory1, pts: &[Vector2]) -> Result<CompositionPath> {
     let geo = polygon(&factory.cast()?, pts)?;
     let source: IGeometrySource2D = GeometrySource { geo, pts: pts.to_vec() }.into();
@@ -338,6 +364,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unified_top_outline_has_fixed_topology_and_stays_in_bounds() {
+        let small=top_outline(Vector2{x:140.0,y:26.0},17.0,12.0);
+        let large=top_outline(Vector2{x:560.0,y:260.0},28.0,12.0);
+        assert_eq!(small.len(),large.len());
+        assert!(small.iter().all(|p| (0.0..=140.0).contains(&p.x)&&(0.0..=26.0).contains(&p.y)));
+        assert!(large.iter().all(|p| (0.0..=560.0).contains(&p.x)&&(0.0..=260.0).contains(&p.y)));
+        assert_eq!(small[0],Vector2{x:0.0,y:0.0});
+        assert_eq!(small[1],Vector2{x:140.0,y:0.0});
     }
 
     #[test]

@@ -20,7 +20,7 @@ use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     AnimationIterationBehavior, CompositionBatchTypes, CompositionBrush, CompositionDrawingSurface, CompositionPropertySet, CompositionRoundedRectangleGeometry,
-    CompositionStretch, Compositor, ContainerVisual, SpriteVisual, Vector2KeyFrameAnimation, Vector3KeyFrameAnimation,
+    CompositionPathGeometry, CompositionStretch, Compositor, ContainerVisual, SpriteVisual, Vector2KeyFrameAnimation, Vector3KeyFrameAnimation,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
@@ -41,6 +41,9 @@ pub struct IslandVisual {
     root: ContainerVisual,
     island: ContainerVisual,
     geometry: CompositionRoundedRectangleGeometry,
+    top_geometry: CompositionPathGeometry,
+    top_factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1,
+    top_active: bool,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     content: SpriteVisual,
@@ -164,6 +167,7 @@ impl IslandVisual {
 
         let island = c.CreateContainerVisual()?;
         let geometry = c.CreateRoundedRectangleGeometry()?;
+        let top_geometry = c.CreatePathGeometry()?;
         let shape_props = c.CreatePropertySet()?;
         shape_props.InsertVector2(&HSTRING::from("radius"), Vector2{x:0.0,y:0.0})?;
         let clip = c.CreateGeometricClipWithGeometry(&geometry)?;
@@ -221,6 +225,9 @@ impl IslandVisual {
             root,
             island,
             geometry,
+            top_geometry,
+            top_factory: dev.d2d_factory.clone(),
+            top_active: false,
             backdrop,
             tint,
             content,
@@ -334,7 +341,21 @@ impl IslandVisual {
         let r = Vector2 { x: radius, y: radius };
         let off3 = Vector3 { x: offset.x, y: offset.y, z: 0.0 };
         let sh = if hang.is_some() { shoulder } else { 0.0 };
-        let animate=animate && self.shape_hang==hang && (self.shape_shoulder-sh).abs()<0.01;
+        // The notch uses a single clip for glass and content; other shared
+        // IslandVisual users (dock, previews) keep their existing renderer.
+        let unified=self.content_from_island && hang==Some(Edge::Top) && sh>0.0;
+        let animate=animate && self.shape_hang==hang && (self.shape_shoulder-sh).abs()<0.01 && self.top_active==unified;
+        let was_top=self.top_active;
+        if unified!=was_top {
+            if unified {
+                let path=crate::render::shoulder::top_path(&self.top_factory,size,radius,sh)?;
+                self.top_geometry.SetPath(&path)?;
+                self.island.SetClip(&self.dev_compositor.CreateGeometricClipWithGeometry(&self.top_geometry)?)?;
+            } else {
+                self.island.SetClip(&self.dev_compositor.CreateGeometricClipWithGeometry(&self.geometry)?)?;
+            }
+            self.top_active=unified;
+        }
         let rebind = !self.shape_bound || self.shape_hang != hang || (self.shape_shoulder-sh).abs()>=0.01;
         self.shape_hang=hang;
         self.shape_shoulder=sh;
@@ -361,7 +382,7 @@ impl IslandVisual {
             }
             self.shape_bound=true;
         }
-        self.shoulders.set_size(hang.unwrap_or(Edge::Top), sh)?;
+        self.shoulders.set_size(hang.unwrap_or(Edge::Top), if unified {0.0} else {sh})?;
         if self.content_from_island {
             let shrinks = animate && size.x * size.y < self.shape_size.x * self.shape_size.y;
             if shrinks {
@@ -374,6 +395,15 @@ impl IslandVisual {
         self.shape_size = size;
         let c = &self.dev_compositor;
         if !animate {
+            if unified {
+                let path=crate::render::shoulder::top_path(&self.top_factory,size,radius,sh)?;
+                self.top_geometry.SetPath(&path)?;
+                let a=c.CreatePathKeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0,&path)?;
+                a.InsertKeyFrame(1.0,&path)?;
+                a.SetDuration(AT_ONCE)?;
+                self.top_geometry.StartAnimation(&HSTRING::from("Path"),&a)?;
+            }
             self.island.SetSize(size)?;
             self.island.SetOffset(off3)?;
             self.shape_props.InsertVector2(&HSTRING::from("radius"),r)?;
@@ -383,9 +413,29 @@ impl IslandVisual {
         }
 
         let batch = c.CreateScopedBatch(CompositionBatchTypes::Animation)?;
-        self.island.StartAnimation(&HSTRING::from("Size"), &spring2(c, self.pace, size)?)?;
-        self.island.StartAnimation(&HSTRING::from("Offset"), &spring3(c, self.pace, off3)?)?;
-        self.shape_props.StartAnimation(&HSTRING::from("radius"), &spring2(c,self.pace,r)?)?;
+        if unified {
+            // A shared easing curve keeps clip, size and position on the same
+            // timeline. Unlike independent glass pieces this has no join.
+            let duration=TimeSpan{duration:(2_200_000.0*self.pace) as i64};
+            let ease=c.CreateCubicBezierEasingFunction(Vector2{x:0.2,y:0.0},Vector2{x:0.2,y:1.0})?;
+            let path=crate::render::shoulder::top_path(&self.top_factory,size,radius,sh)?;
+            let morph=c.CreatePathKeyFrameAnimation()?;
+            morph.InsertKeyFrameWithEasingFunction(1.0,&path,&ease)?;
+            morph.SetDuration(duration)?;
+            let sz=c.CreateVector2KeyFrameAnimation()?;
+            sz.InsertKeyFrameWithEasingFunction(1.0,size,&ease)?;
+            sz.SetDuration(duration)?;
+            let offset=c.CreateVector3KeyFrameAnimation()?;
+            offset.InsertKeyFrameWithEasingFunction(1.0,off3,&ease)?;
+            offset.SetDuration(duration)?;
+            self.top_geometry.StartAnimation(&HSTRING::from("Path"),&morph)?;
+            self.island.StartAnimation(&HSTRING::from("Size"),&sz)?;
+            self.island.StartAnimation(&HSTRING::from("Offset"),&offset)?;
+        } else {
+            self.island.StartAnimation(&HSTRING::from("Size"), &spring2(c, self.pace, size)?)?;
+            self.island.StartAnimation(&HSTRING::from("Offset"), &spring3(c, self.pace, off3)?)?;
+            self.shape_props.StartAnimation(&HSTRING::from("radius"), &spring2(c,self.pace,r)?)?;
+        }
         batch.End()?;
 
         let hwnd = self.hwnd;
