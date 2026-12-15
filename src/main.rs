@@ -77,6 +77,9 @@ fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     // `pixelperch.exe --watchdog <pid>` restores Windows' taskbar if that
     // process dies while it is hidden. Not a second instance of the app.
+    if !crate::notifications::listener::has_package_identity() {
+        unsafe { let _=windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!("PixelPerch.Personal.Desktop")); }
+    }
     if let Some(pid) = taskbar::watchdog::watchdog_pid(&args) {
         taskbar::watchdog::run(pid);
         return Ok(());

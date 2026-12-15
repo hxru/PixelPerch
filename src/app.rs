@@ -1001,7 +1001,8 @@ impl App {
     }
 
     fn popup_target(&self, size: SizeClass, kind: Option<&PopupKind>) -> RectI {
-        let mut target = island_rect(self.island_area(), self.monitor.scale, &self.lyric_island(), size);
+        let effective = if size == SizeClass::Idle { self.cfg.current.island.clone() } else { self.lyric_island() };
+        let mut target = island_rect(self.island_area(), self.monitor.scale, &effective, size);
         if size == SizeClass::Popup {
             if let Some(PopupKind::SmartReminder {actions,..})=kind {target.bottom=target.top+(crate::reminders::popup_height(*actions)*self.monitor.scale).round() as i32;}
             if let Some(PopupKind::Notification {body,..})=kind {

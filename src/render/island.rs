@@ -30,7 +30,7 @@ use windows::core::{HSTRING, Interface, Result};
 use crate::config::{Backdrop, Rgba, Theme};
 use crate::events::WM_APP_ANIM_DONE;
 use crate::render::device::RenderDevice;
-use crate::render::shoulder::{Edge, Shoulders, body_clip};
+use crate::render::shoulder::{Edge, Shoulders};
 
 /// Spring feel: slightly under-damped, quick.
 const SPRING_DAMPING: f32 = 0.82;
@@ -71,6 +71,8 @@ pub struct IslandVisual {
     shape_size: Vector2,
     shape_hang: Option<Edge>,
     shape_shoulder: f32,
+    shape_props: CompositionPropertySet,
+    shape_bound: bool,
     /// How long its animations take next to the usual ones.
     pace: f32,
 }
@@ -162,6 +164,8 @@ impl IslandVisual {
 
         let island = c.CreateContainerVisual()?;
         let geometry = c.CreateRoundedRectangleGeometry()?;
+        let shape_props = c.CreatePropertySet()?;
+        shape_props.InsertVector2(&HSTRING::from("radius"), Vector2{x:0.0,y:0.0})?;
         let clip = c.CreateGeometricClipWithGeometry(&geometry)?;
         island.SetClip(&clip)?;
         root.Children()?.InsertAtTop(&island)?;
@@ -237,6 +241,8 @@ impl IslandVisual {
             shape_size: Vector2 { x: 0.0, y: 0.0 },
             shape_hang: None,
             shape_shoulder: 0.0,
+            shape_props,
+            shape_bound: false,
             pace: 1.0,
         })
     }
@@ -327,11 +333,29 @@ impl IslandVisual {
     pub fn set_shape(&mut self, size: Vector2, offset: Vector2, radius: f32, hang: Option<Edge>, shoulder: f32, animate: bool) -> Result<()> {
         let r = Vector2 { x: radius, y: radius };
         let off3 = Vector3 { x: offset.x, y: offset.y, z: 0.0 };
-        let (geo_off, geo_size) = body_clip(hang, size, radius, shoulder);
         let sh = if hang.is_some() { shoulder } else { 0.0 };
         let animate=animate && self.shape_hang==hang && (self.shape_shoulder-sh).abs()<0.01;
+        let rebind = !self.shape_bound || self.shape_hang != hang || (self.shape_shoulder-sh).abs()>=0.01;
         self.shape_hang=hang;
         self.shape_shoulder=sh;
+        if rebind {
+            let c=&self.dev_compositor;
+            let (offset_expr,size_expr)=match hang {
+                None => ("Vector2(sh,0)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y)"),
+                Some(Edge::Top) => ("Vector2(sh,-props.radius.X)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y+props.radius.X)"),
+                Some(Edge::Bottom) => ("Vector2(sh,0)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y+props.radius.X)"),
+                Some(Edge::Left) => ("Vector2(-props.radius.X,sh)","Vector2(island.Size.X+props.radius.X,Max(1,island.Size.Y-2*sh))"),
+                Some(Edge::Right) => ("Vector2(0,sh)","Vector2(island.Size.X+props.radius.X,Max(1,island.Size.Y-2*sh))"),
+            };
+            for (property,expr) in [("Offset",offset_expr),("Size",size_expr),("CornerRadius","props.radius")] {
+                let binding=c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+                binding.SetReferenceParameter(&HSTRING::from("island"),&self.island)?;
+                binding.SetReferenceParameter(&HSTRING::from("props"),&self.shape_props)?;
+                binding.SetScalarParameter(&HSTRING::from("sh"),sh)?;
+                self.geometry.StartAnimation(&HSTRING::from(property),&binding)?;
+            }
+            self.shape_bound=true;
+        }
         self.shoulders.set_size(hang.unwrap_or(Edge::Top), sh)?;
         if self.content_from_island {
             let shrinks = animate && size.x * size.y < self.shape_size.x * self.shape_size.y;
@@ -347,22 +371,16 @@ impl IslandVisual {
         if !animate {
             self.island.SetSize(size)?;
             self.island.SetOffset(off3)?;
-            self.geometry.SetSize(geo_size)?;
-            self.geometry.SetOffset(geo_off)?;
-            self.geometry.SetCornerRadius(r)?;
+            self.shape_props.InsertVector2(&HSTRING::from("radius"),r)?;
             self.island.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
             self.island.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off3)?)?;
-            self.geometry.StartAnimation(&HSTRING::from("Size"), &at_once2(c, geo_size)?)?;
-            self.geometry.StartAnimation(&HSTRING::from("Offset"), &at_once2(c, geo_off)?)?;
-            return self.geometry.StartAnimation(&HSTRING::from("CornerRadius"), &at_once2(c, r)?);
+            return self.shape_props.StartAnimation(&HSTRING::from("radius"), &at_once2(c,r)?);
         }
 
         let batch = c.CreateScopedBatch(CompositionBatchTypes::Animation)?;
         self.island.StartAnimation(&HSTRING::from("Size"), &spring2(c, self.pace, size)?)?;
         self.island.StartAnimation(&HSTRING::from("Offset"), &spring3(c, self.pace, off3)?)?;
-        self.geometry.StartAnimation(&HSTRING::from("Size"), &spring2(c, self.pace, geo_size)?)?;
-        self.geometry.StartAnimation(&HSTRING::from("Offset"), &spring2(c, self.pace, geo_off)?)?;
-        self.geometry.StartAnimation(&HSTRING::from("CornerRadius"), &spring2(c, self.pace, r)?)?;
+        self.shape_props.StartAnimation(&HSTRING::from("radius"), &spring2(c,self.pace,r)?)?;
         batch.End()?;
 
         let hwnd = self.hwnd;

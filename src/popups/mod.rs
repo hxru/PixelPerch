@@ -216,6 +216,26 @@ fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent) {
 }
 
 /// Draws a popup filling `r` (the island at the popup's size).
+/// Only lift explicit Discord context from a separate toast text line.
+fn discord_preview<'a>(app: &'a str, title: &'a str, body: &'a str) -> (String, &'a str, &'a str) {
+    if !app.to_ascii_lowercase().contains("discord") {
+        return (app.to_owned(),title,body);
+    }
+    // A separate server/channel line is unambiguous only with an explicit separator.
+    if let Some((context,rest))=body.split_once('\n') {
+        if context.contains(" • #") || context.contains(" / #") || context.contains(" > #") {
+            return (context.trim().to_owned(),title,rest);
+        }
+    }
+    // Discord sometimes includes context after the sender in its title.
+    if let Some((sender,context))=title.split_once(" — ") {
+        if context.contains(" • #") || context.contains(" / #") || context.contains(" > #") {
+            return (context.trim().to_owned(),sender.trim(),body);
+        }
+    }
+    (app.to_owned(),title,body)
+}
+
 pub fn notification_lines(body: &str) -> Vec<String> {
     let mut lines=Vec::new();
     let mut line=String::new();
@@ -273,7 +293,8 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
             let sender=TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
             let message=TextStyle { size: 13.0, color: theme.text, ..TextStyle::default() };
             // Keep any server/channel context supplied by the original toast.
-            p.text(app, RectF { x:text_x,y:r.y+6.0,w:text_w,h:15.0 }, &label);
+            let (context,title,body)=discord_preview(app,title,body);
+            p.text(&context, RectF { x:text_x,y:r.y+6.0,w:text_w,h:15.0 }, &label);
             p.text(title, RectF { x:text_x,y:r.y+21.0,w:text_w,h:17.0 }, &sender);
             for (i,line) in notification_lines(body).iter().enumerate() {
                 p.text(line,RectF{x:text_x,y:r.y+39.0+i as f32*16.0,w:text_w,h:16.0},&message);
@@ -290,6 +311,13 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_context_is_used_only_when_supplied() {
+        assert_eq!(discord_preview("Discord","haru","Server • #general\nHi"),("Server • #general".into(),"haru","Hi"));
+        assert_eq!(discord_preview("Discord","haru — Server / #chat","Hi"),("Server / #chat".into(),"haru","Hi"));
+        assert_eq!(discord_preview("Discord","#general","Hi"),("Discord".into(),"#general","Hi"));
+    }
 
     #[test]
     fn previews_are_compact_and_bounded() {
