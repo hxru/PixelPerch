@@ -346,18 +346,18 @@ impl IconCache {
         if let Some(v) = self.map.get(&k) {
             return v.clone();
         }
-        // Only the shell's icons come in sizes of their own; a window's
-        // icon, the other kinds, are what `get` gives.
-        let first = sources.iter().find(|s| !s.is_empty())?;
-        if window_of(first).is_some() {
-            return self.get(dev, key, sources, large);
-        }
-        match zoom_pixels(first, small, large).and_then(|(w, h, px)| upload_pbgra(dev, w, h, &px)) {
-            Ok(bmp) => {
+        // This custom branch uses shell sources only. Keep the same
+        // source priority as the normal dock icon, including fallbacks.
+        let zoom = sources.iter().filter(|s| !s.is_empty()).find_map(|source| {
+            icon_pixels(source, small).ok()?;
+            Some(zoom_pixels(source, small, large).and_then(|(w, h, px)| upload_pbgra(dev, w, h, &px)))
+        });
+        match zoom {
+            Some(Ok(bmp)) => {
                 self.map.insert(k, Some(bmp.clone()));
                 Some(bmp)
             }
-            Err(_) => self.get(dev, key, sources, large),
+            _ => self.get(dev, key, sources, large),
         }
     }
 
