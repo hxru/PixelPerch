@@ -64,10 +64,14 @@ pub fn icon_pixels(source: &str, px: i32) -> Result<(u32, u32, Vec<u8>)> {
     let side = px.max(1) as u32;
     let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
     let (w, h, buf) = if own { own_icon(&wic, px)? } else { shell_pixels(&wic, source, px, SIIGBF_ICONONLY)? };
+    resized(&wic, (w, h, buf), side)
+}
+
+/// Pixels made `side` square, smoothly (as they are when they already are).
+fn resized(wic: &IWICImagingFactory, (w, h, buf): (u32, u32, Vec<u8>), side: u32) -> Result<(u32, u32, Vec<u8>)> {
     if (w, h) == (side, side) {
         return Ok((w, h, buf));
     }
-    // Not the size asked for: resize once, smoothly.
     unsafe {
         let src = wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppPBGRA, w * 4, &buf)?;
         let scaler = wic.CreateBitmapScaler()?;
@@ -76,6 +80,36 @@ pub fn icon_pixels(source: &str, px: i32) -> Result<(u32, u32, Vec<u8>)> {
         scaler.CopyPixels(std::ptr::null(), side * 4, &mut out)?;
         Ok((side, side, out))
     }
+}
+
+/// How far apart two same-size icons' outlines are: the mean difference of
+/// their alpha, 0 to 255.
+fn shape_distance(a: &[u8], b: &[u8]) -> f32 {
+    let n = (a.len() / 4).max(1) as f32;
+    a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(x, y)| (x[3] as i32 - y[3] as i32).unsigned_abs()).sum::<u32>() as f32 / n
+}
+
+/// Outlines this close are the same drawing at another size; apps that
+/// ship another drawing for large sizes (DBeaver: the whole beaver, small
+/// it is a head in a ring) are much further apart.
+const SAME_SHAPE: f32 = 20.0;
+
+/// The icon at `large` px for the dock's zoom: the largest size the app
+/// ships that is the drawing shown at `small` px, else that drawing made
+/// larger, so the icon doesn't change under the pointer.
+pub fn zoom_pixels(source: &str, small: i32, large: i32) -> Result<(u32, u32, Vec<u8>)> {
+    let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+    let base = icon_pixels(source, small)?;
+    let mut sizes = vec![large];
+    sizes.extend(STOCK_PX.into_iter().rev().filter(|p| *p > small && *p < large));
+    for px in sizes {
+        let Ok(big) = icon_pixels(source, px) else { continue };
+        let down = resized(&wic, (big.0, big.1, big.2.clone()), base.0)?;
+        if shape_distance(&base.2, &down.2) <= SAME_SHAPE {
+            return resized(&wic, big, large.max(1) as u32);
+        }
+    }
+    resized(&wic, base, large.max(1) as u32)
 }
 
 /// Windows' picture of what is in a file (a video's, a document's first
@@ -127,6 +161,79 @@ fn pixels_of(src: &IWICBitmapSource) -> Result<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A 32-bit top-down BMP of premultiplied BGRA pixels, to look at.
+    fn save_bmp(path: &std::path::Path, w: u32, h: u32, px: &[u8]) {
+        let mut f = Vec::new();
+        let size = 54 + px.len() as u32;
+        f.extend(b"BM");
+        f.extend(size.to_le_bytes());
+        f.extend([0u8; 4]);
+        f.extend(54u32.to_le_bytes());
+        f.extend(40u32.to_le_bytes());
+        f.extend((w as i32).to_le_bytes());
+        f.extend((-(h as i32)).to_le_bytes());
+        f.extend(1u16.to_le_bytes());
+        f.extend(32u16.to_le_bytes());
+        f.extend([0u8; 24]);
+        // On white, so it reads as on screen.
+        f.extend(px.chunks_exact(4).flat_map(|p| {
+            let on_white = |c: u8| (c as u32 + 255 - p[3] as u32).min(255) as u8;
+            [on_white(p[0]), on_white(p[1]), on_white(p[2]), 255]
+        }));
+        std::fs::write(path, f).unwrap();
+    }
+
+    /// Every pin's and open window's icon at the dock's size and at the
+    /// size it zooms to on hover: the zoom must be the same drawing.
+    #[test]
+    #[ignore]
+    fn audit_icon_sizes_match() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp").join("icons");
+        let _ = std::fs::create_dir_all(&out);
+        let mut sources: Vec<String> = super::super::pins::import_windows_pins();
+        for w in super::super::winwatch::enum_tasks() {
+            if !sources.contains(&w.exe) {
+                sources.push(w.exe.clone());
+            }
+        }
+        let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap() };
+        for src in &sources {
+            let name: String = src.rsplit(['\\', '!']).next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+            let (Ok(small), Ok(large)) = (icon_pixels(src, 24), icon_pixels(src, 48)) else {
+                println!("?? {src}: no icon");
+                continue;
+            };
+            save_bmp(&out.join(format!("{name}_24.bmp")), small.0, small.1, &small.2);
+            save_bmp(&out.join(format!("{name}_48.bmp")), large.0, large.1, &large.2);
+            let down = unsafe {
+                let b = wic.CreateBitmapFromMemory(48, 48, &GUID_WICPixelFormat32bppPBGRA, 48 * 4, &large.2).unwrap();
+                let sc = wic.CreateBitmapScaler().unwrap();
+                sc.Initialize(&b, 24, 24, WICBitmapInterpolationModeHighQualityCubic).unwrap();
+                let mut v = vec![0u8; 24 * 24 * 4];
+                sc.CopyPixels(std::ptr::null(), 24 * 4, &mut v).unwrap();
+                v
+            };
+            let diff = small.2.iter().zip(&down).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs()).sum::<u32>() as f32 / small.2.len() as f32;
+            let shape = shape_distance(&small.2, &down);
+            let zoom = zoom_pixels(src, 24, 48).unwrap();
+            save_bmp(&out.join(format!("{name}_zoom.bmp")), zoom.0, zoom.1, &zoom.2);
+            let zoom_down = resized(&wic, zoom, 24).unwrap();
+            let after = shape_distance(&small.2, &zoom_down.2);
+            println!("{} shape: shipped 48 px {shape:5.1}, zoom {after:5.1} (colour {diff:5.1}) {src}", if after > SAME_SHAPE { "!!" } else { "OK" });
+        }
+    }
+
+    #[test]
+    fn outlines_are_compared_by_their_alpha() {
+        let px = |alphas: &[u8]| alphas.iter().flat_map(|a| [9, 9, 9, *a]).collect::<Vec<u8>>();
+        assert_eq!(shape_distance(&px(&[255, 0, 255, 0]), &px(&[255, 0, 255, 0])), 0.0);
+        assert_eq!(shape_distance(&px(&[255, 0, 255, 0]), &px(&[0, 255, 255, 0])), 127.5);
+        assert!(shape_distance(&px(&[200, 0, 0, 0]), &px(&[210, 0, 0, 0])) <= SAME_SHAPE, "a little apart is the same drawing");
+    }
+
 
     #[test]
     fn icons_use_the_stock_size_nearest_their_slot() {
@@ -230,6 +337,28 @@ impl IconCache {
         let bmp = sources.iter().filter(|s| !s.is_empty()).find_map(|s| shell_icon(dev, s, px).ok());
         self.map.insert((key.to_string(), px), bmp.clone());
         bmp
+    }
+
+    /// The icon for `key` at `large` px, for the dock's zoom: the drawing it
+    /// has at `small` px (see `zoom_pixels`).
+    pub fn get_zoom(&mut self, dev: &RenderDevice, key: &str, sources: &[String], small: i32, large: i32) -> Option<ID2D1Bitmap1> {
+        let k = (format!("zoom:{key}"), large);
+        if let Some(v) = self.map.get(&k) {
+            return v.clone();
+        }
+        // Only the shell's icons come in sizes of their own; a window's
+        // icon, the other kinds, are what `get` gives.
+        let first = sources.iter().find(|s| !s.is_empty())?;
+        if window_of(first).is_some() {
+            return self.get(dev, key, sources, large);
+        }
+        match zoom_pixels(first, small, large).and_then(|(w, h, px)| upload_pbgra(dev, w, h, &px)) {
+            Ok(bmp) => {
+                self.map.insert(k, Some(bmp.clone()));
+                Some(bmp)
+            }
+            Err(_) => self.get(dev, key, sources, large),
+        }
     }
 
     /// Forgets every icon (the device or the pins changed).

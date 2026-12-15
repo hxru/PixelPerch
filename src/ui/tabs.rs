@@ -52,19 +52,70 @@ pub fn draw_update(p: &mut Painter, full: RectF, tabs: usize, hits: &mut Vec<Hit
     hits.push(HitRegion { rect: r, action: Action::Update, drag: false });
 }
 
+const SLIDE_MS: u64 = 180;
+
+/// Position in tab slots, so the marker follows the row at any width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    slot: f32,
+    stretch: f32,
+}
+
+impl Marker {
+    fn resting(index: usize) -> Self {
+        Self { slot: index as f32, stretch: 0.0 }
+    }
+}
+
+#[derive(Default)]
+pub struct TabSlide {
+    slide: Option<(Marker, usize, u64)>,
+}
+
+impl TabSlide {
+    pub fn start(&mut self, old: usize, new: usize, now: u64) {
+        // A second wheel step can arrive before the first one finishes.
+        let from = self.frame(now).unwrap_or_else(|| Marker::resting(old));
+        self.slide = Some((from, new, now));
+    }
+
+    pub fn frame(&mut self, now: u64) -> Option<Marker> {
+        let (from, to, start) = self.slide?;
+        let elapsed = now.saturating_sub(start);
+        if elapsed >= SLIDE_MS {
+            self.slide = None;
+            return None;
+        }
+        let t = elapsed as f32 / SLIDE_MS as f32;
+        let ease = t * t * (3.0 - 2.0 * t);
+        let slot = from.slot + (to as f32 - from.slot) * ease;
+        let stretch = (4.0 * t * (1.0 - t)).max(from.stretch * (1.0 - ease));
+        Some(Marker { slot, stretch })
+    }
+
+    pub fn running(&self) -> bool {
+        self.slide.is_some()
+    }
+}
+
 /// Draws tab icons centred in the top row (the active one bright with a dot
 /// under it) and returns the remaining area.
-pub fn draw_tabs(p: &mut Painter, full: RectF, order: &[PanelId], active: PanelId, hits: &mut Vec<HitRegion>) -> RectF {
+pub fn draw_tabs(p: &mut Painter, full: RectF, order: &[PanelId], active: PanelId, marker: Option<Marker>, hits: &mut Vec<HitRegion>) -> RectF {
     let (mut x, step) = row(full, order.len());
     let y = full.y + (TAB_ROW_HEIGHT - TAB_SIZE) / 2.0 + 4.0;
     let theme = p.theme.clone();
-    for &id in order {
+    let left = x;
+    for (index, &id) in order.iter().enumerate() {
         let r = RectF { x, y, w: step, h: TAB_SIZE };
         let selected = id == active;
         let color = if selected { theme.text } else { theme.subtext };
         p.icon(id.glyph(), RectF { h: TAB_SIZE - 6.0, ..r }, 15.0, color);
         if selected {
-            p.round_rect(RectF { x: r.x + step / 2.0 - 2.0, y: r.y + TAB_SIZE - 6.0, w: 4.0, h: 4.0 }, 1.0, theme.text);
+            let dot = marker.unwrap_or_else(|| Marker::resting(index));
+            let center = left + (dot.slot + 0.5) * step;
+            let w = 4.0 + 10.0 * dot.stretch;
+            let rect = RectF { x: center - w / 2.0, y: r.y + TAB_SIZE - 6.0, w, h: 4.0 };
+            p.round_rect(rect, 1.0 + dot.stretch, theme.text);
         }
         hits.push(HitRegion { rect: r, action: Action::SelectTab(id), drag: false });
         x += step;
@@ -106,6 +157,27 @@ pub fn step_tab(active: usize, count: usize, step: i32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marker_stretches_then_returns_to_rest() {
+        let mut slide = TabSlide::default();
+        slide.start(1, 5, 100);
+        assert_eq!(slide.frame(100), Some(Marker::resting(1)));
+        assert_eq!(slide.frame(100 + SLIDE_MS / 2), Some(Marker { slot: 3.0, stretch: 1.0 }));
+        assert_eq!(slide.frame(100 + SLIDE_MS), None);
+        assert!(!slide.running());
+    }
+
+    #[test]
+    fn a_quick_reversal_starts_where_the_marker_is() {
+        let mut slide = TabSlide::default();
+        slide.start(0, 4, 0);
+        let now = SLIDE_MS / 2;
+        let before = slide.frame(now);
+        slide.start(4, 0, now);
+        assert_eq!(slide.frame(now), before);
+        assert_eq!(slide.frame(now + SLIDE_MS / 2).unwrap().slot, 1.0);
+    }
 
     #[test]
     fn the_update_button_stays_clear_of_the_tabs() {
