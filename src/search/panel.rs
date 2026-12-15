@@ -10,6 +10,7 @@ use super::index::Files;
 use super::recent::Recent;
 use super::shell::{Shell, show_in_folder};
 use super::{AppItem, Found, News, Target, rank};
+use crate::clipboard::watch::{Payload, write};
 use crate::config::{Rgba, data_dir};
 use crate::controls::system;
 use crate::events::AppEvent;
@@ -49,6 +50,7 @@ const GLYPH_FILE: char = '\u{E8A5}';
 const GLYPH_WEB: char = '\u{E774}';
 const GLYPH_FORGET: char = '\u{E711}';
 const GLYPH_FOLDER: char = '\u{E838}';
+const GLYPH_SUM: char = '\u{E8EF}';
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchAction {
@@ -131,7 +133,7 @@ fn icon_of(t: &Target) -> Option<String> {
     match t {
         Target::App(id) => Some(format!("shell:AppsFolder\\{id}")),
         Target::File(path) => Some(path.clone()),
-        Target::Page(_) | Target::Web(_) => None,
+        Target::Page(_) | Target::Web(_) | Target::Answer(_) => None,
     }
 }
 
@@ -141,6 +143,7 @@ fn glyph_of(t: &Target) -> char {
         Target::Page(_) => GLYPH_SETTINGS,
         Target::File(_) => GLYPH_FILE,
         Target::Web(_) => GLYPH_WEB,
+        Target::Answer(_) => GLYPH_SUM,
     }
 }
 
@@ -155,8 +158,21 @@ fn open(t: &Target) -> bool {
         Target::File(path) => return pins::launch(path),
         Target::Page(address) => system::open(address),
         Target::Web(words) => system::open(&format!("{WEB}{}", url_encode(words))),
+        // Copied by `run`, which has the window the clipboard needs.
+        Target::Answer(_) => return false,
     }
     true
+}
+
+/// False when the clipboard couldn't be had.
+fn copy_answer(answer: &str, hwnd: windows::Win32::Foundation::HWND) -> bool {
+    match write(hwnd, Payload::Text(answer)) {
+        Ok(()) => true,
+        Err(e) => {
+            log::debug(&format!("copying the answer failed: {e}"));
+            false
+        }
+    }
 }
 
 impl SearchPanel {
@@ -212,6 +228,7 @@ impl SearchPanel {
                 show_in_folder(path);
                 true
             }
+            Target::Answer(answer) => copy_answer(answer, ctx.hwnd),
             t => open(t),
         };
         self.selected = i;

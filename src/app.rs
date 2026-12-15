@@ -10,12 +10,14 @@ use std::sync::mpsc::Receiver;
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_LWIN};
+use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_LWIN};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, HWND_TOPMOST, IsWindowVisible, KillTimer, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
     SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, SWP_NOACTIVATE, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_LBUTTONDOWN,
     WM_LBUTTONUP,
+    DefWindowProcW, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
     WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_MOUSEMOVE, WM_SYSCHAR, WM_SYSKEYUP, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_RBUTTONUP, WM_TIMER,
 };
 use windows::core::{HSTRING, Result, w};
@@ -177,6 +179,9 @@ pub struct App {
     pressed_in: bool,
     /// The first half of a character that comes in two.
     half_char: Option<u16>,
+    /// What a keyboard that composes (Vietnamese Telex, Chinese, Japanese) is
+    /// still putting together, as typed into the field so far.
+    ime_typed: String,
     popups: PopupQueue,
     /// Popups that wait until the island can show them.
     waiting: Vec<PopupKind>,
@@ -389,6 +394,7 @@ impl App {
             touch: None,
             pressed_in: false,
             half_char: None,
+            ime_typed: String::new(),
             popups: PopupQueue::default(),
             waiting: Vec::new(),
             audio: None,
@@ -2007,6 +2013,24 @@ impl App {
         unsafe { GetCursorPos(&mut pt).is_ok() && self.hot_zone().contains(pt.x, pt.y) }
     }
 
+    /// Makes the field show `want` where the composition was: Backspace
+    /// over the part that changed, then the rest typed, as keys would.
+    fn ime_retype(&mut self, want: &str) {
+        let (back, add) = ime_steps(&self.ime_typed, want);
+        let mut changed = false;
+        for _ in 0..back {
+            changed |= self.with_active(|p, ctx| p.on_key(VK_BACK, ctx));
+            changed |= self.with_active(|p, ctx| p.on_char('\u{8}', ctx));
+        }
+        for c in add.chars() {
+            changed |= self.with_active(|p, ctx| p.on_char(c, ctx));
+        }
+        self.ime_typed = want.to_string();
+        if changed {
+            self.redraw();
+        }
+    }
+
     /// Returns `Some` when the message was fully handled.
     pub fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
@@ -2168,6 +2192,36 @@ impl App {
                 if c.is_some_and(|c| self.with_active(|p, ctx| p.on_char(c, ctx))) {
                     self.redraw();
                 }
+                Some(LRESULT(0))
+            }
+            // A keyboard that composes shows what it puts together in a box of
+            // its own, away from our drawn field. The box is turned off and
+            // the composition is typed into the field as it changes.
+            WM_IME_SETCONTEXT => {
+                let lp = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
+                Some(unsafe { DefWindowProcW(self.hwnd(), msg, wparam, lp) })
+            }
+            WM_IME_STARTCOMPOSITION if self.size == SizeClass::Expanded => {
+                self.ime_typed.clear();
+                Some(LRESULT(0))
+            }
+            WM_IME_COMPOSITION if self.size == SizeClass::Expanded => {
+                let flags = lparam.0 as u32;
+                if flags & GCS_RESULTSTR.0 != 0 {
+                    let done = ime_string(self.hwnd(), GCS_RESULTSTR);
+                    self.ime_retype(&done);
+                    self.ime_typed.clear();
+                }
+                if flags & GCS_COMPSTR.0 != 0 || flags & GCS_RESULTSTR.0 == 0 {
+                    // Nothing named: the composition was taken back.
+                    let now = if flags & GCS_COMPSTR.0 != 0 { ime_string(self.hwnd(), GCS_COMPSTR) } else { String::new() };
+                    self.ime_retype(&now);
+                }
+                Some(LRESULT(0))
+            }
+            WM_IME_ENDCOMPOSITION if self.size == SizeClass::Expanded => {
+                // Ended with nothing given: what was shown goes.
+                self.ime_retype("");
                 Some(LRESULT(0))
             }
             WM_APP_PREVIEW => {
@@ -2533,6 +2587,31 @@ impl Drop for App {
     }
 }
 
+/// The composing keyboard's string of this kind (what it is putting
+/// together, or what it gives).
+fn ime_string(hwnd: HWND, kind: IME_COMPOSITION_STRING) -> String {
+    unsafe {
+        let ctx = ImmGetContext(hwnd);
+        if ctx.is_invalid() {
+            return String::new();
+        }
+        let bytes = ImmGetCompositionStringW(ctx, kind, None, 0);
+        let mut buf = vec![0u16; (bytes.max(0) as usize).div_ceil(2)];
+        if !buf.is_empty() {
+            ImmGetCompositionStringW(ctx, kind, Some(buf.as_mut_ptr().cast()), bytes as u32);
+        }
+        let _ = ImmReleaseContext(hwnd, ctx);
+        String::from_utf16_lossy(&buf)
+    }
+}
+
+/// How to get from what is typed (`shown`) to `want`: how many characters
+/// to take back, then what to type. Only the part that differs is redone.
+fn ime_steps(shown: &str, want: &str) -> (usize, String) {
+    let same = shown.chars().zip(want.chars()).take_while(|(a, b)| a == b).count();
+    (shown.chars().count() - same, want.chars().skip(same).collect())
+}
+
 /// The character a `WM_CHAR` completes: some (emoji) come as two.
 fn joined(half: &mut Option<u16>, unit: u16) -> Option<char> {
     let first = half.take();
@@ -2626,6 +2705,17 @@ fn music_colour(live: Option<crate::config::Rgba>, on: bool, size: SizeClass) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_composition_is_retyped_only_where_it_changed() {
+        // Telex: "vie" then "viee" shows "viê", then "vieet" gives "viêt".
+        assert_eq!(ime_steps("", "vie"), (0, "vie".into()));
+        assert_eq!(ime_steps("vie", "viê"), (1, "ê".into()));
+        assert_eq!(ime_steps("viê", "viêt"), (0, "t".into()));
+        assert_eq!(ime_steps("viêt", "việt"), (2, "ệt".into()));
+        assert_eq!(ime_steps("việt", ""), (4, String::new()));
+        assert_eq!(ime_steps("abc", "abc"), (0, String::new()));
+    }
+
     use crate::config::Rgba;
 
     #[test]

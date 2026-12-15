@@ -31,14 +31,16 @@ enum Kind {
 }
 
 impl Entry {
-    fn of(f: &Found) -> Entry {
+    /// None: an answer, which is not kept.
+    fn of(f: &Found) -> Option<Entry> {
         let (kind, what) = match &f.target {
             Target::App(id) => (Kind::App, id.as_str()),
             Target::Page(address) => (Kind::Page, *address),
             Target::File(path) => (Kind::File, path.as_str()),
             Target::Web(words) => (Kind::Web, words.as_str()),
+            Target::Answer(_) => return None,
         };
-        Entry { kind, name: f.name.clone(), detail: f.detail.clone(), what: what.into() }
+        Some(Entry { kind, name: f.name.clone(), detail: f.detail.clone(), what: what.into() })
     }
 
     /// None: a settings page this version doesn't have.
@@ -86,6 +88,9 @@ impl Recent {
     }
 
     pub fn add(&mut self, f: &Found) {
+        if matches!(f.target, Target::Answer(_)) {
+            return;
+        }
         self.set(with(&self.list, f));
     }
 
@@ -107,7 +112,7 @@ impl Recent {
 }
 
 fn save(list: &[Found], file: &Path) -> io::Result<()> {
-    let json = serde_json::to_vec(&list.iter().map(Entry::of).collect::<Vec<_>>()).map_err(io::Error::other)?;
+    let json = serde_json::to_vec(&list.iter().filter_map(Entry::of).collect::<Vec<_>>()).map_err(io::Error::other)?;
     kept::write(file, json)
 }
 

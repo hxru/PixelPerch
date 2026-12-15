@@ -2,6 +2,7 @@
 //! type. Everything is looked up on this PC; only "Search the web" goes
 //! out, and only when it is picked.
 
+pub mod calc;
 pub mod index;
 pub mod pages;
 pub mod panel;
@@ -30,6 +31,8 @@ pub enum Target {
     File(String),
     /// The words to look for on the web.
     Web(String),
+    /// A calculated answer, copied on selection.
+    Answer(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,7 +153,8 @@ pub fn rank(apps: &[AppItem], files: &[String], query: &str) -> Vec<Found> {
     // Equals keep their order (files: the newest first).
     all.sort_by_key(|(s, _)| *s);
     let web = Found { name: trf("Search the web for “{}”", &[&query]), detail: String::new(), target: Target::Web(query.into()) };
-    all.into_iter().map(|(_, f)| f).take(MOST).chain([web]).collect()
+    let answer = calc::eval(query).map(|v| Found { name: format!("= {}", calc::shown(v)), detail: k!("Copy").into(), target: Target::Answer(calc::shown(v)) });
+    answer.into_iter().chain(all.into_iter().map(|(_, f)| f).take(MOST)).chain([web]).collect()
 }
 
 #[cfg(test)]
@@ -170,6 +174,13 @@ mod tests {
         assert_eq!((s("xyz"), s(""), s("  ")), (None, None, None));
         // Two letters somewhere inside are no match.
         assert_eq!(s("di"), None);
+    }
+
+    #[test]
+    fn a_sum_is_answered_first_and_words_are_not() {
+        let r = rank(&[app("Calculator")], &[], "6*7");
+        assert_eq!((r[0].name.as_str(), &r[0].target), ("= 42", &Target::Answer("42".into())));
+        assert!(rank(&[app("Calculator")], &[], "calc").iter().all(|f| !matches!(f.target, Target::Answer(_))));
     }
 
     #[test]
