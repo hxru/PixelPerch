@@ -344,6 +344,7 @@ impl App {
         let tray = Tray::add(hwnd, tray_visible(&cfg));
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         crate::calendar::feeds::set_notes(cfg.calendar.notes);
+        crate::music::session::set_music_only(cfg.custom.music_only);
         crate::music::session::set_player(&cfg.music.player);
         let panels = arrange_panels(&panel_ids(&cfg), Vec::new(), &tx);
         config::watch::spawn(config::data_dir(), tx.clone());
@@ -872,7 +873,9 @@ impl App {
             }else if let Some(w)=self.panels.iter().find_map(|p|p.compact_lyric_width()){return Some(w);}
         }
         let (title, artist) = self.panels.iter().find_map(|p| p.compact_track())?;
-        Some(104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0)
+        let title_width=104.0 + title.chars().count().max(artist.chars().count()) as f32 * 7.0;
+        // Only actual lyrics may use the full adaptive monitor width.
+        Some(if self.cfg.current.custom.lyrics_only_width { title_width.min(self.cfg.current.island.collapsed_w) } else { title_width.min(self.manual_lyrics_limit()) })
     }
 
     fn manual_lyrics_limit(&self)->f32{
@@ -1688,6 +1691,7 @@ impl App {
         }
         self.set_island_theme();
         crate::calendar::feeds::set_notes(self.cfg.current.calendar.notes);
+        crate::music::session::set_music_only(self.cfg.current.custom.music_only);
         crate::music::session::set_player(&self.cfg.current.music.player);
         self.tray.set_visible(tray_visible(&self.cfg.current));
         let cfg = &self.cfg.current;

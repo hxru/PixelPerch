@@ -566,6 +566,8 @@ fn custom_page() -> Page {
             row("Shrink delay", "", slider("custom", "smart_collapse_ms", 0.0, 1000.0, 25.0, " ms", |c| c.custom.smart_collapse_ms.min(1000) as f32)),
             row("Restore delay", "", slider("custom", "smart_restore_ms", 0.0, 1500.0, 25.0, " ms", |c| c.custom.smart_restore_ms.min(1500) as f32)),
             row("Windows Jump Lists", "Browser actions and Windows recent items", toggle("custom", "jump_lists", |c| c.custom.jump_lists)).apart(),
+            row("Music Only", "Ignore identifiable short-form video and non-music media", toggle("custom", "music_only", |c| c.custom.music_only)).apart(),
+            row("Adaptive Width for Lyrics Only", "Keep ordinary media titles at the standard notch width", toggle("custom", "lyrics_only_width", |c| c.custom.lyrics_only_width)),
             row("Live Lyrics Island", "Show synced lyrics in the closed pill", toggle("custom", "live_lyrics", |c| c.custom.live_lyrics)).apart(),
             row("Adaptive Lyrics Width", "Fit the current lyric automatically", toggle("custom", "lyrics_adaptive_width", |c| c.custom.lyrics_adaptive_width)),
             row("Maximum lyrics width", "Manual limit when Adaptive Lyrics Width is off", slider("custom", "lyrics_max_width", 220.0, 500.0, 10.0, " DIP", |c| c.custom.lyrics_max_width.clamp(220, 500) as f32)),

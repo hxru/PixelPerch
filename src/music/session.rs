@@ -24,6 +24,34 @@ use crate::log;
 
 /// The player the island follows (`music.player`, #27); "" = the usual rule.
 static PLAYER: Mutex<String> = Mutex::new(String::new());
+static MUSIC_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_music_only(on: bool) {
+    MUSIC_ONLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+// Browser media often lacks a reliable playback category. Reject recognizable
+// short-video branding, but keep unknown sources to avoid losing real music.
+fn excluded_media(id: &str, title: &str, artist: &str, album: &str) -> bool {
+    let id=id.to_lowercase();
+    let title=title.trim().to_lowercase();
+    let artist=artist.trim().to_lowercase();
+    let album=album.trim().to_lowercase();
+    let brand = |s: &str| s == "tiktok" || s == "instagram" || s.ends_with(" | tiktok")
+        || s.ends_with(" - tiktok") || s.ends_with(" | instagram")
+        || s.ends_with(" - instagram") || s.ends_with(" | instagram reels")
+        || s.contains("visit tiktok to discover new creators");
+    id.contains("tiktok") || id.contains("instagram") || brand(&title) || brand(&artist) || brand(&album)
+}
+
+#[cfg(test)]
+#[test]
+fn short_video_branding_is_excluded_but_music_is_not() {
+    assert!(excluded_media("chrome", "owl (@owliee9) | TikTok", "", ""));
+    assert!(excluded_media("chrome", "This account is private. Follow this account to see their videos or visit TikTok to discover new creators.", "", ""));
+    assert!(!excluded_media("spotify", "Tik Tok", "Kesha", ""));
+    assert!(!excluded_media("chrome", "Song", "Artist", "YouTube Music"));
+}
 /// Every player that had a session since PixelPerch started, for Settings.
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The running service, so a new choice shows at once.
@@ -283,7 +311,16 @@ fn refresh(weak: &Weak<Shared>) {
     }
 
     let current = manager.GetCurrentSession().ok().and_then(|s| st.sessions.iter().position(|t| t.session == s));
-    let current_id = current.map(|i| st.sessions[i].id.clone());
+    let music_only=MUSIC_ONLY.load(std::sync::atomic::Ordering::Relaxed);
+    let allowed: Vec<bool> = st.sessions.iter().map(|t| {
+        if !music_only { return true; }
+        let Ok(op)=t.session.TryGetMediaPropertiesAsync() else { return true; };
+        let Ok(p)=op.join() else { return true; };
+        let title=p.Title().map(|v|v.to_string_lossy()).unwrap_or_default();
+        let artist=p.Artist().map(|v|v.to_string_lossy()).unwrap_or_default();
+        let album=p.AlbumTitle().map(|v|v.to_string_lossy()).unwrap_or_default();
+        !excluded_media(&t.id,&title,&artist,&album)
+    }).collect();
     let states: Vec<SessionState> = st
         .sessions
         .iter()
@@ -291,15 +328,17 @@ fn refresh(weak: &Weak<Shared>) {
         .collect();
     // Prefer exactly Windows' current session object when ids repeat (browser tabs).
     let player = PLAYER.lock().map(|p| p.clone()).unwrap_or_default();
-    let pick = prefer(&states, &player).map(|i| {
-        current.filter(|&c| states[c].id.eq_ignore_ascii_case(&states[i].id)
-            && states[c].playing == states[i].playing).unwrap_or(i)
+    let indices: Vec<usize>=(0..states.len()).filter(|&i|allowed[i]).collect();
+    let eligible: Vec<SessionState>=indices.iter().map(|&i|states[i].clone()).collect();
+    let current=current.and_then(|c|indices.iter().position(|&i|i==c));
+    let current_id=current.map(|i|eligible[i].id.as_str());
+    let pick=prefer(&eligible,&player).map(|i| {
+        current.filter(|&c| eligible[c].id.eq_ignore_ascii_case(&eligible[i].id)
+            && eligible[c].playing==eligible[i].playing).unwrap_or(i)
     }).or_else(|| {
-        pick_session(&states, current_id.as_deref()).map(|i| {
-            current.filter(|&c| !states[i].playing ||
-                (states[c].playing && states[c].id == states[i].id)).unwrap_or(i)
-        })
-    });
+        pick_session(&eligible,current_id).map(|i|current.filter(|&c| !eligible[i].playing ||
+            (eligible[c].playing && eligible[c].id==eligible[i].id)).unwrap_or(i))
+    }).map(|i|indices[i]);
 
     let snap = pick.and_then(|i| snapshot(&mut st, i));
     if let Ok(mut shown) = shared.shown.lock() {
