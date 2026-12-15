@@ -116,9 +116,8 @@ impl NotifPanel {
         let banners: HashSet<u32> = kept.iter().filter(|i| windows_settings::pops(allowed(i), without)).map(|i| i.id).collect();
         let items = &kept[..];
         let known: HashSet<u32> = self.store.items.iter().map(|i| i.id).collect();
-        let fresh = new_popups(&known, items, &ctx.cfg.notifications.muted_apps, self.primed, &|i| banners.contains(&i.id));
+        let mut fresh = new_popups(&known, items, &ctx.cfg.notifications.muted_apps, self.primed, &|i| banners.contains(&i.id));
         if ctx.cfg.popups.notifications {
-            let mut fresh=fresh;
             fresh.sort_by_key(|i| i.at_ms);
             self.popups.extend(fresh.iter().map(|i| PopupKind::Notification {
                 app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone(),
