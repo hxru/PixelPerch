@@ -465,7 +465,7 @@ impl Panel for CalendarPanel {
 
     /// One was said that the user may have missed.
     fn strip_indicator(&self) -> Option<StripIndicator> {
-        self.reminders.unseen().then_some(StripIndicator { glyph: GLYPH_BELL, color: MISSED })
+        self.reminders.unseen().then_some(StripIndicator { glyph: GLYPH_BELL, color: MISSED, badge: None })
     }
 
     fn on_hover(&mut self, x: f32, y: f32) {

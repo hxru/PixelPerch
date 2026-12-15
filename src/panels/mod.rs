@@ -149,10 +149,12 @@ pub struct Ctx<'a> {
 }
 
 /// A small live indicator shown on the collapsed strip (music playing, unread dot).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StripIndicator {
     pub glyph: char,
     pub color: Rgba,
+    /// A small count in the accent colour, drawn in place of the glyph (#73).
+    pub badge: Option<String>,
 }
 
 /// One tab of the expanded island. Bool returns mean "needs redraw".
@@ -185,6 +187,11 @@ pub trait Panel {
         false
     }
     fn on_press_move(&mut self, _x: f32, _y: f32) {}
+    /// The press `on_press` took is over: let go (`let_go`), or lost to
+    /// another window. True: draw again.
+    fn on_press_end(&mut self, _let_go: bool, _ctx: &mut Ctx) -> bool {
+        false
+    }
     /// Where the pointer is (before a wheel turn).
     fn on_hover(&mut self, _x: f32, _y: f32) {}
     /// In use though the pointer is elsewhere: the island stays open.

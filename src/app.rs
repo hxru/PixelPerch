@@ -45,7 +45,7 @@ use crate::search::panel::SearchAction;
 use crate::taskbar::{self, clock};
 use crate::tools::{self, News, capture, picker::{self, Picked, Picker}};
 use crate::ui::hit::{Action, HitRegion, drag_action, drag_out, hit_test};
-use crate::ui::painter::{Painter, TextCache, TextStyle, draw_on};
+use crate::ui::painter::{Align, Painter, TextCache, TextStyle, draw_on};
 use crate::ui::tabs::{TAB_ROW_HEIGHT, TabSlide, TabWheel, draw_tabs, draw_update, step_tab};
 use crate::ui::touch::{self, Lift, TouchDrag};
 use crate::update::{self, Finished, Status};
@@ -252,6 +252,43 @@ fn shape_of(island: &crate::config::IslandCfg, size: SizeClass, scale: f32) -> (
     (corner_radius(island, size, scale), edge, crate::layout::shoulder_dip(island, size) * scale)
 }
 
+/// The unread count on the closed island (#73): small, in the accent colour.
+const STRIP_BADGE_H: f32 = 13.0;
+const STRIP_BADGE_TEXT: f32 = 8.5;
+/// Dark text on the accent, as on the island's accent buttons.
+const STRIP_BADGE_INK: crate::config::Rgba = crate::config::Rgba(0x10, 0x10, 0x12, 0xFF);
+
+/// A badge whose text is `text_w` wide, from `x`, centred on the line at `mid`.
+fn strip_badge_rect(x: f32, mid: f32, text_w: f32) -> RectF {
+    let w = (text_w + 6.0).max(STRIP_BADGE_H);
+    RectF { x, y: mid - STRIP_BADGE_H / 2.0, w, h: STRIP_BADGE_H }
+}
+
+fn strip_badge_style() -> TextStyle {
+    TextStyle { size: STRIP_BADGE_TEXT, weight: 700, color: STRIP_BADGE_INK, align: Align::Center, ..TextStyle::default() }
+}
+
+/// How wide an indicator is drawn: `glyph_w` for a glyph, else its badge.
+fn indicator_width(p: &mut Painter, ind: &crate::panels::StripIndicator, glyph_w: f32) -> f32 {
+    match &ind.badge {
+        Some(n) => strip_badge_rect(0.0, 0.0, p.text_width(n, &strip_badge_style()).ceil()).w,
+        None => glyph_w,
+    }
+}
+
+/// An indicator in `slot`: its glyph at `size`, or its count as a badge.
+fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: RectF, size: f32, accent: crate::config::Rgba) {
+    match &ind.badge {
+        Some(n) => {
+            let st = strip_badge_style();
+            let r = strip_badge_rect(slot.x, slot.y + slot.h / 2.0, p.text_width(n, &st).ceil());
+            p.round_rect(r, STRIP_BADGE_H / 2.0, accent);
+            p.text(n, r, &st);
+        }
+        None => p.icon(ind.glyph, slot, size, ind.color),
+    }
+}
+
 /// The closed island with nothing going on: the time, the day (or what is
 /// left of a running timer), and a dot for unread notifications.
 fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>) {
@@ -261,12 +298,15 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Op
     let bold = TextStyle { size: IDLE_TEXT, weight: 600, color: theme.text, ..TextStyle::default() };
     let soft = TextStyle { size: IDLE_TEXT, color: soft_color, ..TextStyle::default() };
     let (tw, dw) = (p.text_width(&time, &bold).ceil() + 1.0, p.text_width(&day, &soft).ceil() + 1.0);
-    let mark = if dot.is_some() { 14.0 } else { 0.0 };
+    let mark = match &dot {
+        Some(d) => indicator_width(p, d, 12.0) + 2.0,
+        None => 0.0,
+    };
     let x = area.x + ((area.w - tw - IDLE_GAP - dw - mark) / 2.0).max(8.0);
     p.text(&time, RectF { x, y: area.y, w: tw, h: area.h }, &bold);
     p.text(&day, RectF { x: x + tw + IDLE_GAP, y: area.y, w: dw, h: area.h }, &soft);
     if let Some(d) = dot {
-        p.icon(d.glyph, RectF { x: x + tw + IDLE_GAP + dw + 2.0, y: area.y, w: 12.0, h: area.h }, 9.0, d.color);
+        draw_indicator(p, &d, RectF { x: x + tw + IDLE_GAP + dw + 2.0, y: area.y, w: mark - 2.0, h: area.h }, 9.0, theme.accent);
     }
 }
 
@@ -1170,7 +1210,7 @@ impl App {
                     }
                 }
                 SizeClass::Idle => {
-                    let dot = panels.iter().find_map(|p| p.strip_indicator());
+                    let dot = panels.iter().filter_map(|p| p.strip_indicator()).max_by_key(|i| i.badge.is_some());
                     draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()));
                 }
                 SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
@@ -1242,10 +1282,11 @@ impl App {
                 SizeClass::Level | SizeClass::Popup => {}
                 SizeClass::Collapsed => {
                     let indicators: Vec<_> = panels.iter().filter_map(|p| p.strip_indicator()).collect();
-                    let mut x = full.x + full.w - 14.0 - 16.0 * indicators.len() as f32;
-                    for ind in indicators {
-                        p.icon(ind.glyph, RectF { x, y: 0.0, w: 16.0, h: full.h }, 11.0, ind.color);
-                        x += 16.0;
+                    let widths: Vec<f32> = indicators.iter().map(|i| indicator_width(p, i, 16.0).max(16.0)).collect();
+                    let mut x = full.x + full.w - 14.0 - widths.iter().sum::<f32>();
+                    for (ind, w) in indicators.iter().zip(widths) {
+                        draw_indicator(p, ind, RectF { x, y: 0.0, w, h: full.h }, 11.0, theme.accent);
+                        x += w;
                     }
                 }
             }
@@ -2360,7 +2401,9 @@ impl App {
                 self.stop_lyric_repeat();
                 self.smart_open_press=false;
                 self.end_tab_drag();
-                self.pressed_in = false;
+                if std::mem::take(&mut self.pressed_in) && self.with_active(|p, ctx| p.on_press_end(false, ctx)) {
+                    self.redraw();
+                }
                 self.dragging = None;
                 self.press = None;
                 // A finger kept the island open; with it gone, close as a
@@ -2534,8 +2577,12 @@ impl App {
                 }
                 self.press = None;
                 if std::mem::take(&mut self.pressed_in) {
+                    let redraw = self.with_active(|p, ctx| p.on_press_end(true, ctx));
                     unsafe {
                         let _ = ReleaseCapture();
+                    }
+                    if redraw {
+                        self.redraw();
                     }
                     return Some(LRESULT(0));
                 }
@@ -2734,6 +2781,17 @@ fn music_colour(live: Option<crate::config::Rgba>, on: bool, size: SizeClass) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_unread_badge_is_a_small_pill_centred_on_its_line() {
+        // #73: smaller than the old 11 pt dot's line, round for one digit.
+        let one = strip_badge_rect(10.0, 17.0, 5.0);
+        assert_eq!((one.w, one.h), (STRIP_BADGE_H, STRIP_BADGE_H));
+        assert!((one.y + one.h / 2.0 - 17.0).abs() < 0.01);
+        let two = strip_badge_rect(10.0, 17.0, 11.0);
+        assert!(two.w > two.h, "\"9+\" is a pill");
+        assert_eq!(two.x, 10.0);
+    }
+
     use super::*;
     #[test]
     fn a_composition_is_retyped_only_where_it_changed() {

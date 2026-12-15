@@ -10,6 +10,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use super::listener::{Listener, has_package_identity};
 use super::store::{NotifItem, NotifStore, is_muted, muted_with};
+use super::swipe::{Lift, Swipe};
 use crate::clipboard::panel::relative_time;
 use crate::config::Rgba;
 use crate::events::AppEvent;
@@ -66,6 +67,44 @@ pub fn new_popups<'a>(known: &HashSet<u32>, items: &'a [NotifItem], muted: &[Str
     items.iter().filter(|i| !known.contains(&i.id) && !is_muted(&i.app, muted) && banner(i)).collect()
 }
 
+/// The badge on the closed island counts at most this many (#73).
+const BADGE_MOST: usize = 9;
+
+/// Unread notifications after `fresh` new ones: they add up while the tab
+/// is closed, and are all seen while it is open.
+fn unread_after(unread: usize, fresh: usize, open: bool) -> usize {
+    if open { 0 } else { unread + fresh }
+}
+
+/// The small count on the closed island; none while all are read.
+fn unread_badge(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        n if n > BADGE_MOST => Some(format!("{BADGE_MOST}+")),
+        n => Some(n.to_string()),
+    }
+}
+
+/// A card in view as last drawn: all of it, and the part the list shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Card {
+    id: u32,
+    whole: RectF,
+    seen: RectF,
+}
+
+/// The card a press at (`x`, `y`) may swipe: in its shown part, and not on
+/// its buttons (placed by the whole card, scrolled partly out of view or not).
+fn card_at(cards: &[Card], x: f32, y: f32) -> Option<Card> {
+    cards.iter().copied().find(|c| c.seen.contains(x, y) && !card_buttons(c.whole).iter().any(|b| b.contains(x, y)))
+}
+
+/// A card's mute and close buttons, at its top right.
+fn card_buttons(r: RectF) -> [RectF; 2] {
+    let at = |from_right: f32| RectF { x: r.x + r.w - from_right, y: r.y + 4.0, w: 26.0, h: 26.0 };
+    [at(58.0), at(30.0)]
+}
+
 /// Total height of the grouped list.
 pub fn list_height(groups: &[(String, Vec<&NotifItem>)]) -> f32 {
     groups.iter().map(|(_, v)| GROUP_H + v.len() as f32 * (ITEM_H + GAP)).sum()
@@ -81,11 +120,16 @@ pub struct NotifPanel {
     access: Access,
     listener: Option<Listener>,
     primed: bool,
-    unread: bool,
+    /// New notifications since the tab was last open.
+    unread: usize,
     is_open: bool,
     scroll: f32,
     clear_armed: Option<u64>,
     popups: Vec<PopupKind>,
+    /// A card being pressed or swiped (#73).
+    swipe: Option<Swipe>,
+    /// The cards in view as last drawn, to find the one pressed.
+    cards: Vec<Card>,
 }
 
 impl NotifPanel {
@@ -99,11 +143,13 @@ impl NotifPanel {
             access: if identity { Access::Waiting } else { Access::NoIdentity },
             listener: identity.then(|| Listener::start(ctx_tx.clone())),
             primed: false,
-            unread: false,
+            unread: 0,
             is_open: false,
             scroll: 0.0,
             clear_armed: None,
             popups: Vec::new(),
+            swipe: None,
+            cards: Vec::new(),
         }
     }
 
@@ -124,15 +170,33 @@ impl NotifPanel {
                 body: if ctx.cfg.notifications.message_preview { i.body.clone() } else { String::new() },
             }));
         }
-        if !fresh.is_empty() && !self.is_open {
-            self.unread = true;
-        }
+        self.unread = unread_after(self.unread, fresh.len(), self.is_open);
         let ids: HashSet<u32> = items.iter().map(|i| i.id).collect();
         self.store.sync(&ids);
         for i in items {
             self.store.upsert(i.clone());
         }
         self.primed = true;
+    }
+
+    /// Opens the app that sent `id`, which is then read: it leaves the list,
+    /// as in Windows' notification centre (#73).
+    fn open(&mut self, id: u32) {
+        if let Some(i) = self.store.items.iter().find(|i| i.id == id) {
+            // Checked and opened as a shell item, never as an
+            // explorer.exe command line.
+            if !i.aumid.is_empty() {
+                crate::taskbar::pins::launch_app(&i.aumid);
+            }
+        }
+        self.dismiss(id);
+    }
+
+    fn dismiss(&mut self, id: u32) {
+        self.store.remove(id);
+        if let Some(l) = &self.listener {
+            l.dismiss(id);
+        }
     }
 
     fn draw_message(&self, p: &mut Painter, r: RectF, title: &str, sub: &str) {
@@ -172,6 +236,11 @@ impl NotifPanel {
 
     fn draw_item(&self, p: &mut Painter, r: RectF, it: &NotifItem, now: i64, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
+        // A card being swiped follows the pointer.
+        let r = match self.swipe.filter(|s| s.id() == it.id) {
+            Some(s) => RectF { x: r.x + s.offset(), ..r },
+            None => r,
+        };
         p.round_rect(r, 12.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x12));
         hits.push(HitRegion { rect: r, action: Action::Notif(NotifAction::Open(it.id)), drag: false });
         // The app's own picture says who sent it (#24).
@@ -189,10 +258,9 @@ impl NotifPanel {
         p.text(line, RectF { x, y: r.y + 28.0, w, h: 18.0 }, &body);
         let age = TextStyle { size: 11.0, color: theme.subtext, align: Align::Right, ..TextStyle::default() };
         p.text(&relative_time(now, it.at_ms), RectF { x: r.x + r.w - 94.0, y: r.y + 8.0, w: 30.0, h: 18.0 }, &age);
-        let mute = RectF { x: r.x + r.w - 58.0, y: r.y + 4.0, w: 26.0, h: 26.0 };
+        let [mute, close] = card_buttons(r);
         p.icon(GLYPH_MUTE, mute, 11.0, theme.subtext);
         hits.push(HitRegion { rect: mute, action: Action::Notif(NotifAction::Mute(it.id)), drag: false });
-        let close = RectF { x: r.x + r.w - 30.0, y: r.y + 4.0, w: 26.0, h: 26.0 };
         p.icon(GLYPH_CLOSE, close, 10.0, theme.subtext);
         hits.push(HitRegion { rect: close, action: Action::Notif(NotifAction::Dismiss(it.id)), drag: false });
     }
@@ -205,15 +273,18 @@ impl Panel for NotifPanel {
 
     fn on_open(&mut self, _ctx: &mut Ctx) {
         self.is_open = true;
-        self.unread = false;
+        self.unread = 0;
     }
 
     fn on_close(&mut self, _ctx: &mut Ctx) {
         self.is_open = false;
         self.clear_armed = None;
+        self.swipe = None;
     }
 
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
+        // Only what this drawing shows can be pressed.
+        self.cards.clear();
         match self.access {
             Access::NoIdentity => {
                 self.draw_message(p, RectF { h: area.h - 40.0, ..area }, tr("Notifications need your permission"), tr("Windows asks once; PixelPerch then restarts"));
@@ -255,6 +326,8 @@ impl Panel for NotifPanel {
                 let r = RectF { x: list.x, y, w: list.w, h: ITEM_H };
                 if r.y + r.h >= list.y && r.y <= list.y + list.h {
                     self.draw_item(p, r, it, now, hits);
+                    let seen = RectF { y: r.y.max(list.y), h: (r.y + r.h).min(list.y + list.h) - r.y.max(list.y), ..r };
+                    self.cards.push(Card { id: it.id, whole: r, seen });
                 }
                 y += ITEM_H + GAP;
             }
@@ -268,21 +341,8 @@ impl Panel for NotifPanel {
     fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
         let Action::Notif(a) = a else { return false };
         match *a {
-            NotifAction::Open(id) => {
-                if let Some(i) = self.store.items.iter().find(|i| i.id == id) {
-                    // Checked and opened as a shell item, never as an
-                    // explorer.exe command line.
-                    if !i.aumid.is_empty() {
-                        crate::taskbar::pins::launch_app(&i.aumid);
-                    }
-                }
-            }
-            NotifAction::Dismiss(id) => {
-                self.store.remove(id);
-                if let Some(l) = &self.listener {
-                    l.dismiss(id);
-                }
-            }
+            NotifAction::Open(id) => self.open(id),
+            NotifAction::Dismiss(id) => self.dismiss(id),
             NotifAction::Mute(id) => {
                 let Some(app) = self.store.items.iter().find(|i| i.id == id).map(|i| i.app.clone()) else { return false };
                 let list = muted_with(&ctx.cfg.notifications.muted_apps, &app);
@@ -348,8 +408,35 @@ impl Panel for NotifPanel {
         std::mem::take(&mut self.popups)
     }
 
+    /// A press on a card, not on its buttons, may become a swipe (#73).
+    fn on_press(&mut self, x: f32, y: f32, _ctx: &mut Ctx) -> bool {
+        self.swipe = card_at(&self.cards, x, y).map(|c| Swipe::start(c.id, x, y, c.whole.w, self.scroll));
+        self.swipe.is_some()
+    }
+
+    fn on_press_move(&mut self, x: f32, y: f32) {
+        if let Some(s) = &mut self.swipe {
+            s.move_to(x, y);
+            if let Some(to) = s.scroll() {
+                self.scroll = to;
+            }
+        }
+    }
+
+    fn on_press_end(&mut self, let_go: bool, _ctx: &mut Ctx) -> bool {
+        let Some(s) = self.swipe.take() else { return false };
+        if let_go {
+            match s.end() {
+                Lift::Tap(id) => self.open(id),
+                Lift::Dismiss(id) => self.dismiss(id),
+                Lift::Back => {}
+            }
+        }
+        true
+    }
+
     fn strip_indicator(&self) -> Option<StripIndicator> {
-        self.unread.then_some(StripIndicator { glyph: GLYPH_DOT, color: DANGER })
+        unread_badge(self.unread).map(|n| StripIndicator { glyph: GLYPH_DOT, color: DANGER, badge: Some(n) })
     }
 }
 
@@ -367,6 +454,37 @@ mod tests {
 
     fn n(id: u32, app: &str) -> NotifItem {
         NotifItem { id, aumid: String::new(), app: app.into(), title: "t".into(), body: String::new(), at_ms: id as i64 }
+    }
+
+    #[test]
+    fn a_press_on_a_half_hidden_cards_buttons_is_not_a_swipe() {
+        // The card's top is scrolled under the header; its buttons are where
+        // the whole card puts them, not where its visible part starts.
+        let whole = RectF { x: 0.0, y: 80.0, w: 400.0, h: 60.0 };
+        let seen = RectF { y: 100.0, h: 40.0, ..whole };
+        let cards = [Card { id: 7, whole, seen }];
+        let [mute, close] = card_buttons(whole);
+        assert!(close.y + close.h > seen.y, "the close button still shows");
+        assert_eq!(card_at(&cards, close.x + 5.0, seen.y + 2.0), None);
+        assert_eq!(card_at(&cards, mute.x + 5.0, seen.y + 2.0), None);
+        assert_eq!(card_at(&cards, 50.0, 120.0).map(|c| c.id), Some(7));
+        assert_eq!(card_at(&cards, 50.0, 85.0), None, "hidden under the header");
+    }
+
+    #[test]
+    fn new_notifications_add_up_until_the_tab_is_opened() {
+        assert_eq!(unread_after(0, 2, false), 2);
+        assert_eq!(unread_after(2, 1, false), 3);
+        assert_eq!(unread_after(3, 4, true), 0, "seen while the tab is open");
+    }
+
+    #[test]
+    fn the_unread_badge_is_a_small_number() {
+        // #73: a count instead of a big red dot.
+        assert_eq!(unread_badge(0), None);
+        assert_eq!(unread_badge(3).as_deref(), Some("3"));
+        assert_eq!(unread_badge(9).as_deref(), Some("9"));
+        assert_eq!(unread_badge(12).as_deref(), Some("9+"));
     }
 
     #[test]
