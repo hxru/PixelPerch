@@ -90,6 +90,7 @@ const TIMER_AREA: usize = 13;
 const TIMER_LYRICS: usize = 14;
 const TIMER_REMINDERS: usize = 15;
 const TIMER_LYRIC_REPEAT: usize = 16;
+const TIMER_INDICATOR: usize = 17;
 const LYRIC_TRANSITION_MS: u64 = 180;
 const AREA_AGAIN_MS: u32 = 400;
 /// Room between a bar along the top and the island below it (DIP): more
@@ -146,6 +147,8 @@ pub struct App {
     lyric_measure: std::cell::RefCell<Option<(String,f32)>>,
     lyric_line: Option<String>,
     lyric_changed_at: u64,
+    indicator_since: Option<u64>,
+    indicator_timer: bool,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -268,30 +271,82 @@ fn strip_badge_style() -> TextStyle {
     TextStyle { size: STRIP_BADGE_TEXT, weight: 700, color: STRIP_BADGE_INK, align: Align::Center, ..TextStyle::default() }
 }
 
-/// How wide an indicator is drawn: `glyph_w` for a glyph, else its badge.
-fn indicator_width(p: &mut Painter, ind: &crate::panels::StripIndicator, glyph_w: f32) -> f32 {
-    match &ind.badge {
-        Some(n) => strip_badge_rect(0.0, 0.0, p.text_width(n, &strip_badge_style()).ceil()).w,
-        None => glyph_w,
+#[derive(Clone, Copy)]
+struct IndicatorLook {
+    style: config::IndicatorStyle,
+    color: config::Rgba,
+    size: f32,
+    alpha: f32,
+}
+impl IndicatorLook {
+    fn new(c: &config::CustomCfg, accent: config::Rgba, age: u64) -> Self {
+        let style = if c.notification_indicator { c.indicator_style } else { config::IndicatorStyle::Hidden };
+        let duration = c.indicator_duration.clamp(0.5, 5.0) * 1000.0;
+        let t = age as f32 / duration;
+        let alpha = match c.indicator_animation {
+            config::IndicatorAnimation::Static => 1.0,
+            config::IndicatorAnimation::Fade => { let x = t.clamp(0.0,1.0); x*x*(3.0-2.0*x) },
+            config::IndicatorAnimation::Breathing => 0.25 + 0.75 * (0.5 - 0.5*(t.fract()*std::f32::consts::TAU).cos()),
+        };
+        Self { style, color: c.indicator_color.resolve(accent, c.indicator_custom_color), size: c.indicator_size.clamp(3,12) as f32, alpha }
+    }
+    fn visible(self, ind: &crate::panels::StripIndicator) -> bool {
+        ind.badge.is_none() || self.style != config::IndicatorStyle::Hidden
+    }
+    fn ink(self, color: config::Rgba, opacity: f32) -> config::Rgba {
+        config::Rgba(color.0,color.1,color.2,(color.3 as f32*self.alpha*opacity).round() as u8)
+    }
+    fn badge_style(self) -> TextStyle {
+        TextStyle { size: (self.size+2.5).clamp(6.0,14.5), ..strip_badge_style() }
     }
 }
-
-/// An indicator in `slot`: its glyph at `size`, or its count as a badge.
-fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: RectF, size: f32, accent: crate::config::Rgba) {
-    match &ind.badge {
-        Some(n) => {
-            let st = strip_badge_style();
-            let r = strip_badge_rect(slot.x, slot.y + slot.h / 2.0, p.text_width(n, &st).ceil());
-            p.round_rect(r, STRIP_BADGE_H / 2.0, accent);
-            p.text(n, r, &st);
+fn indicator_width(p: &mut Painter, ind: &crate::panels::StripIndicator, glyph_w: f32, look: IndicatorLook) -> f32 {
+    use config::IndicatorStyle::*;
+    match (&ind.badge,look.style) {
+        (None,_) => glyph_w,
+        (_,Hidden|Glow) => 0.0,
+        (_,Dot) => look.size+4.0,
+        (Some(n),Count|Outline) => (p.text_width(n,&look.badge_style()).ceil()+6.0).max(look.size+7.0),
+    }
+}
+fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: RectF, size: f32, look: IndicatorLook) {
+    use config::IndicatorStyle::*;
+    let Some(n) = &ind.badge else { p.icon(ind.glyph,slot,size,ind.color); return };
+    let color=look.ink(look.color,1.0);
+    let mid=slot.y+slot.h/2.0;
+    match look.style {
+        Hidden|Glow => {},
+        Dot => {
+            let d=look.size.min(slot.h);
+            p.round_rect(RectF{x:slot.x+(slot.w-d)/2.0,y:mid-d/2.0,w:d,h:d},d/2.0,color);
         }
-        None => p.icon(ind.glyph, slot, size, ind.color),
+        Count|Outline => {
+            let mut st=look.badge_style();
+            let h=(look.size+7.0).min(slot.h);
+            let w=indicator_width(p,ind,slot.w,look);
+            let r=RectF{x:slot.x+(slot.w-w)/2.0,y:mid-h/2.0,w,h};
+            if look.style==Count {
+                p.round_rect(r,h/2.0,color);
+                st.color=look.ink(STRIP_BADGE_INK,1.0);
+            } else {
+                p.round_rect_stroke(r,h/2.0,0.9,color);
+                st.color=color;
+            }
+            p.text(n,r,&st);
+        }
+    }
+}
+fn draw_indicator_glow(p: &mut Painter, area: RectF, look: IndicatorLook) {
+    let w=(look.size*6.0).min(area.w*0.65);
+    for (extra,h,opacity) in [(10.0,5.0,0.10),(5.0,3.5,0.22),(0.0,1.5,0.9)] {
+        let width=(w+extra).min(area.w);
+        p.round_rect(RectF{x:area.x+(area.w-width)/2.0,y:area.y+area.h-h-1.0,w:width,h},h/2.0,look.ink(look.color,opacity));
     }
 }
 
 /// The closed island with nothing going on: the time, the day (or what is
 /// left of a running timer), and a dot for unread notifications.
-fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>) {
+fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>, look: IndicatorLook) {
     let time = clock::clock_text().0;
     let soft_color = if countdown.is_some() { theme.accent } else { theme.subtext };
     let day = countdown.unwrap_or_else(clock::day_text);
@@ -299,14 +354,16 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Op
     let soft = TextStyle { size: IDLE_TEXT, color: soft_color, ..TextStyle::default() };
     let (tw, dw) = (p.text_width(&time, &bold).ceil() + 1.0, p.text_width(&day, &soft).ceil() + 1.0);
     let mark = match &dot {
-        Some(d) => indicator_width(p, d, 12.0) + 2.0,
+        Some(d) if d.badge.is_some() && look.style == config::IndicatorStyle::Glow => 0.0,
+        Some(d) => indicator_width(p, d, 12.0, look) + 2.0,
         None => 0.0,
     };
     let x = area.x + ((area.w - tw - IDLE_GAP - dw - mark) / 2.0).max(8.0);
     p.text(&time, RectF { x, y: area.y, w: tw, h: area.h }, &bold);
     p.text(&day, RectF { x: x + tw + IDLE_GAP, y: area.y, w: dw, h: area.h }, &soft);
     if let Some(d) = dot {
-        draw_indicator(p, &d, RectF { x: x + tw + IDLE_GAP + dw + 2.0, y: area.y, w: mark - 2.0, h: area.h }, 9.0, theme.accent);
+        draw_indicator(p, &d, RectF { x: x + tw + IDLE_GAP + dw + 2.0, y: area.y, w: mark - 2.0, h: area.h }, 9.0, look);
+        if d.badge.is_some() && look.style == config::IndicatorStyle::Glow { draw_indicator_glow(p,area,look); }
     }
 }
 
@@ -418,6 +475,8 @@ impl App {
             lyric_measure: std::cell::RefCell::new(None),
             lyric_line: None,
             lyric_changed_at: 0,
+            indicator_since: None,
+            indicator_timer: false,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -1192,6 +1251,21 @@ impl App {
         let animation = self.cfg.current.custom.lyrics_animation;
         let lyric_age=now.saturating_sub(self.lyric_changed_at);
         let adaptive=self.adaptive_lyrics();
+        let unread = self.panels.iter().any(|p| p.strip_indicator().is_some_and(|i| i.badge.is_some()));
+        if unread { self.indicator_since.get_or_insert(now); } else { self.indicator_since=None; }
+        let age=now.saturating_sub(self.indicator_since.unwrap_or(now));
+        let look=IndicatorLook::new(&self.cfg.current.custom,theme.accent,age);
+        let show = !self.paused && self.presence != Presence::Hidden && (size==SizeClass::Idle || (size==SizeClass::Collapsed && live.is_none()));
+        let anim = self.cfg.current.custom.indicator_animation;
+        let animate=show && unread && look.style!=config::IndicatorStyle::Hidden && match anim {
+            config::IndicatorAnimation::Static => false,
+            config::IndicatorAnimation::Fade => age < (self.cfg.current.custom.indicator_duration.clamp(0.5,5.0)*1000.0) as u64,
+            config::IndicatorAnimation::Breathing => true,
+        };
+        if animate != self.indicator_timer {
+            self.indicator_timer=animate;
+            unsafe { if animate { SetTimer(Some(self.hwnd()),TIMER_INDICATOR,33,None); } else { let _=KillTimer(Some(self.hwnd()),TIMER_INDICATOR); } }
+        }
         let panels = &mut self.panels;
         let mut hits = Vec::new();
         let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
@@ -1210,8 +1284,8 @@ impl App {
                     }
                 }
                 SizeClass::Idle => {
-                    let dot = panels.iter().filter_map(|p| p.strip_indicator()).max_by_key(|i| i.badge.is_some());
-                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()));
+                    let dot = panels.iter().filter_map(|p| p.strip_indicator()).filter(|i| look.visible(i)).max_by_key(|i| i.badge.is_some());
+                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()), look);
                 }
                 SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
@@ -1281,11 +1355,13 @@ impl App {
                 // A popup on its way out has nothing left to show.
                 SizeClass::Level | SizeClass::Popup => {}
                 SizeClass::Collapsed => {
-                    let indicators: Vec<_> = panels.iter().filter_map(|p| p.strip_indicator()).collect();
-                    let widths: Vec<f32> = indicators.iter().map(|i| indicator_width(p, i, 16.0).max(16.0)).collect();
+                    let indicators: Vec<_> = panels.iter().filter_map(|p| p.strip_indicator()).filter(|i| look.visible(i)).collect();
+                    if look.style==config::IndicatorStyle::Glow && indicators.iter().any(|i| i.badge.is_some()) { draw_indicator_glow(p,full,look); }
+                    let indicators: Vec<_> = indicators.into_iter().filter(|i| i.badge.is_none() || look.style!=config::IndicatorStyle::Glow).collect();
+                    let widths: Vec<f32> = indicators.iter().map(|i| indicator_width(p, i, 16.0, look).max(16.0)).collect();
                     let mut x = full.x + full.w - 14.0 - widths.iter().sum::<f32>();
                     for (ind, w) in indicators.iter().zip(widths) {
-                        draw_indicator(p, ind, RectF { x, y: 0.0, w, h: full.h }, 11.0, theme.accent);
+                        draw_indicator(p, ind, RectF { x, y: 0.0, w, h: full.h }, 11.0, look);
                         x += w;
                     }
                 }
@@ -2224,6 +2300,10 @@ impl App {
                 self.follow_work_area();
                 None
             }
+            WM_TIMER if wparam.0 == TIMER_INDICATOR => {
+                self.redraw();
+                Some(LRESULT(0))
+            }
             WM_TIMER if wparam.0 == TIMER_IDLE => {
                 // The next minute (redrawing sets the timer again).
                 self.redraw();
@@ -2933,6 +3013,6 @@ mod tests {
     #[ignore = "a picture for the README"]
     fn picture_closed() {
         let theme = crate::config::Theme::default();
-        crate::ui::painter::shot::clear("closed", 160, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 160.0, h: 30.0 }, &theme, None, None));
+        crate::ui::painter::shot::clear("closed", 160, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 160.0, h: 30.0 }, &theme, None, None, IndicatorLook::new(&config::CustomCfg::default(),theme.accent,0)));
     }
 }

@@ -773,6 +773,29 @@ impl DockBackgroundMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorStyle { Hidden, Count, #[default] Dot, Outline, Glow }
+impl IndicatorStyle {
+    pub fn name(self) -> &'static str { match self { Self::Hidden => "hidden", Self::Count => "count", Self::Dot => "dot", Self::Outline => "outline", Self::Glow => "glow" } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IndicatorAnimation { Static, Fade, #[default] Breathing }
+impl IndicatorAnimation {
+    pub fn name(self) -> &'static str { match self { Self::Static => "static", Self::Fade => "fade", Self::Breathing => "breathing" } }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IndicatorColor { #[default] Accent, White, Purple, Blue, Red, Custom }
+impl IndicatorColor {
+    pub fn name(self) -> &'static str { match self { Self::Accent => "accent", Self::White => "white", Self::Purple => "purple", Self::Blue => "blue", Self::Red => "red", Self::Custom => "custom" } }
+    pub fn resolve(self, accent: Rgba, custom: Rgba) -> Rgba { match self {
+        Self::Accent => accent, Self::White => Rgba(255,255,255,255), Self::Purple => Rgba(174,156,255,255),
+        Self::Blue => Rgba(90,170,255,255), Self::Red => Rgba(255,90,100,255), Self::Custom => custom
+    } }
+}
+
 /// Preferences exclusive to the hxru custom edition.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -805,11 +828,18 @@ pub struct CustomCfg {
     pub lyrics_max_width: u32,
     pub lyrics_adaptive_width: bool,
     pub lyrics_animation: LyricAnimation,
+    pub notification_indicator: bool,
+    pub indicator_style: IndicatorStyle,
+    pub indicator_animation: IndicatorAnimation,
+    pub indicator_color: IndicatorColor,
+    pub indicator_custom_color: Rgba,
+    pub indicator_size: u32,
+    pub indicator_duration: f32,
 }
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, music_only: true, lyrics_only_width: true, lyrics_max_width: 350, lyrics_adaptive_width: true, lyrics_animation: LyricAnimation::Fade }
+        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, music_only: true, lyrics_only_width: true, lyrics_max_width: 350, lyrics_adaptive_width: true, lyrics_animation: LyricAnimation::Fade, notification_indicator: true, indicator_style: IndicatorStyle::Dot, indicator_animation: IndicatorAnimation::Breathing, indicator_color: IndicatorColor::Accent, indicator_custom_color: Rgba(174,156,255,255), indicator_size: 6, indicator_duration: 3.0 }
     }
 }
 
