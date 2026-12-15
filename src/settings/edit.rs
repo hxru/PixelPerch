@@ -7,13 +7,15 @@ pub fn set_value(text: &str, table: &str, key: &str, value: &str) -> String {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let entry = format!("{key} = {value}");
-    let is_header = |l: &str| l.trim_start().starts_with('[') && !l.contains('=');
+    let is_header = |l: &str| l.trim_start().starts_with('[') && l.contains(']');
     // The table's line range: after its header up to the next header.
     let start = if table.is_empty() {
         Some(0)
     } else {
-        let h = format!("[{table}]");
-        lines.iter().position(|l| l.trim() == h).map(|i| i + 1)
+        lines.iter().position(|l| {
+            let head = l.split('#').next().unwrap_or("").trim();
+            head.strip_prefix('[').and_then(|s| s.strip_suffix(']')).is_some_and(|s| name(s) == table)
+        }).map(|i| i + 1)
     };
     let Some(start) = start else {
         let mut out = text.to_string();
@@ -26,8 +28,18 @@ pub fn set_value(text: &str, table: &str, key: &str, value: &str) -> String {
         out.push_str(&format!("[{table}]{nl}{entry}{nl}"));
         return out;
     };
-    let end = lines[start..].iter().position(|l| is_header(l)).map_or(lines.len(), |i| start + i);
-    let found = (start..end).find(|&i| key_of(&lines[i]) == Some(key));
+    let mut end = start;
+    let mut found = None;
+    while end < lines.len() && !is_header(&lines[end]) {
+        if let Some(k) = key_of(&lines[end]) {
+            if k == key {
+                found = Some(end);
+                break;
+            }
+            end = value_end(&lines, end);
+        }
+        end += 1;
+    }
     match found {
         Some(i) => {
             let last = value_end(&lines, i);
@@ -49,13 +61,19 @@ pub fn set_value(text: &str, table: &str, key: &str, value: &str) -> String {
     out
 }
 
+// Settings writes simple names, which TOML also allows in quotes.
+fn name(s: &str) -> &str {
+    let s = s.trim();
+    ['"', '\''].into_iter().find_map(|q| s.strip_prefix(q)?.strip_suffix(q)).unwrap_or(s)
+}
+
 /// The key a `key = value` line sets, if it is one.
 fn key_of(line: &str) -> Option<&str> {
     let t = line.trim_start();
     if t.starts_with('#') || t.starts_with('[') {
         return None;
     }
-    Some(t.split_once('=')?.0.trim())
+    Some(name(t.split_once('=')?.0))
 }
 
 /// The last line of the value starting on line `i` (multi-line arrays).
@@ -63,13 +81,22 @@ fn value_end(lines: &[String], i: usize) -> usize {
     let mut depth = 0i32;
     for (j, l) in lines.iter().enumerate().skip(i) {
         let v = if j == i { l.split_once('=').map_or("", |x| x.1) } else { l.as_str() };
-        let mut in_str = false;
-        for c in v.chars() {
+        let mut quote = None;
+        let mut chars = v.chars();
+        while let Some(c) = chars.next() {
+            if let Some(q) = quote {
+                if q == '"' && c == '\\' {
+                    chars.next();
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
             match c {
-                '"' => in_str = !in_str,
-                '#' if !in_str => break,
-                '[' if !in_str => depth += 1,
-                ']' if !in_str => depth -= 1,
+                '"' | '\'' => quote = Some(c),
+                '#' => break,
+                '[' => depth += 1,
+                ']' => depth -= 1,
                 _ => {}
             }
         }
@@ -104,7 +131,21 @@ pub fn save_keys(table: &str, keys: &[(&str, &str)]) -> Result<crate::config::Co
 
 /// A TOML basic string.
 pub fn toml_string(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    use std::fmt::Write;
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_control() => write!(out, "\\u{:04X}", c as u32).unwrap(),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A one-line TOML array of strings.
@@ -170,5 +211,55 @@ mod tests {
     fn toml_strings_are_escaped() {
         assert_eq!(toml_string(r#"a"b\c"#), r#""a\"b\\c""#);
         assert_eq!(toml_array(&["music".into(), "taskmgr".into()]), "[\"music\", \"taskmgr\"]");
+    }
+
+    #[test]
+    fn a_comment_does_not_cause_a_duplicate_table() {
+        let t = "[music] # player = auto\nlyrics = false\n";
+        assert_eq!(set_value(t, "music", "lyrics", "true"), "[music] # player = auto\nlyrics = true\n");
+    }
+
+    #[test]
+    fn matching_keys_in_a_neighbouring_table_are_left_alone() {
+        let t = "[a]\n[b] # x = 2\nx = 2\n";
+        assert_eq!(set_value(t, "a", "x", "1"), "[a]\nx = 1\n[b] # x = 2\nx = 2\n");
+    }
+
+    #[test]
+    fn a_spaced_header_stays_as_written() {
+        let t = "[  island\t]  # layout\r\n  dodge = true\r\n";
+        assert_eq!(set_value(t, "island", "dodge", "false"), "[  island\t]  # layout\r\n  dodge = false\r\n");
+    }
+
+    #[test]
+    fn quoted_keys_and_table_names_can_be_changed() {
+        let t = "['music']\n\"lyrics\" = false\n'player' = 'auto'\n";
+        let t = set_value(t, "music", "lyrics", "true");
+        assert_eq!(set_value(&t, "music", "player", "'new'"), "['music']\nlyrics = true\nplayer = 'new'\n");
+    }
+
+    #[test]
+    fn literal_paths_do_not_end_an_array_early() {
+        let t = "paths = [\n  'D:\\music]#demo',\n  'other',\n]\nkeep = true\n";
+        assert_eq!(set_value(t, "", "paths", "[]"), "paths = []\nkeep = true\n");
+    }
+
+    #[test]
+    fn escaped_quotes_and_backslashes_do_not_change_bracket_depth() {
+        let t = "items = [\n  \"a\\\"]\",\n  \"tail\\\\\", # ]\n]\nkeep = 1\n";
+        assert_eq!(set_value(t, "", "items", "[]"), "items = []\nkeep = 1\n");
+    }
+
+    #[test]
+    fn nested_array_rows_are_not_table_headers() {
+        let t = "[a]\nrows = [\n  [1, 2],\n  [3, 4],\n]\nx = 2\n[b]\nx = 7\n";
+        assert_eq!(set_value(t, "a", "x", "5"), t.replacen("x = 2", "x = 5", 1));
+    }
+
+    #[test]
+    fn pasted_line_breaks_and_control_bytes_round_trip_as_escapes() {
+        assert_eq!(toml_string("a\r\nb\tc"), r#""a\r\nb\tc""#);
+        assert_eq!(toml_string("café\u{0}\u{7f}"), r#""café\u0000\u007F""#);
+        assert_eq!(toml_array(&["a\nb".into()]), r#"["a\nb"]"#);
     }
 }

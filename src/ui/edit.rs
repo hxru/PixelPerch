@@ -64,7 +64,9 @@ impl Text {
     /// Pasted text: line ends as ours, and nothing that can't be seen.
     pub fn insert(&mut self, s: &str) {
         let s: String = s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
-        self.replace(self.selection(), &s, false);
+        if !s.is_empty() {
+            self.replace(self.selection(), &s, false);
+        }
     }
 
     /// Takes the selection away, or the character (or word) before the caret.
@@ -118,7 +120,13 @@ impl Text {
     /// `joins`: part of the step before. Text past the limit is left out.
     fn replace(&mut self, gone: Range<usize>, with: &str, joins: bool) {
         let room = MAX_TEXT.saturating_sub(self.text.chars().count() - self.text[gone.clone()].chars().count());
+        if room == 0 && !with.is_empty() {
+            return;
+        }
         let with: String = with.chars().take(room).collect();
+        if gone.is_empty() && with.is_empty() {
+            return;
+        }
         if !joins {
             self.before.push((self.text.clone(), self.caret));
             if self.before.len() > MAX_UNDO {
@@ -156,7 +164,7 @@ fn word_end(text: &str, at: usize) -> usize {
 
 /// Windows counts in UTF-16 units.
 pub fn to_utf16(text: &str, at: usize) -> u32 {
-    text[..at].encode_utf16().count() as u32
+    text[..whole(text, at)].encode_utf16().count() as u32
 }
 
 pub fn from_utf16(text: &str, at: u32) -> usize {
@@ -262,5 +270,76 @@ mod tests {
         let mut t = Text::new(s);
         t.go_to(3, false);
         assert_eq!(t.caret(), 1);
+    }
+
+    #[test]
+    fn empty_or_filtered_clipboard_data_does_not_cut_the_selection() {
+        let mut t = Text::new("tea 🍵");
+        t.select_all();
+        for s in ["", "\u{0}\u{7}\u{1b}"] {
+            t.insert(s);
+            assert_eq!(t.selected(), "tea 🍵");
+            assert!(!t.undo());
+        }
+    }
+
+    #[test]
+    fn a_full_note_does_not_collect_empty_undo_steps() {
+        let mut t = Text::default();
+        t.insert(&"字".repeat(MAX_TEXT));
+        t.type_char(' ');
+        t.insert("more");
+        assert!(t.undo());
+        assert_eq!(t.as_str(), "");
+        assert!(!t.undo());
+    }
+
+    #[test]
+    fn short_replacements_can_recover_a_long_note_without_losing_other_text() {
+        let mut t = Text::new(&"a".repeat(MAX_TEXT + 1));
+        t.go_to(0, false);
+        t.go_to(1, true);
+        t.insert("b");
+        assert_eq!(t.selected(), "a");
+        t.go_to(2, true);
+        t.insert("b");
+        assert!(t.as_str().starts_with("ba"));
+        assert_eq!(t.as_str().len(), MAX_TEXT);
+    }
+
+    #[test]
+    fn partial_and_stale_byte_offsets_snap_to_a_character_boundary() {
+        let s = "é🚲x";
+        assert_eq!(to_utf16(s, 1), 0);
+        assert_eq!(to_utf16(s, 4), 1);
+        assert_eq!(to_utf16(s, usize::MAX), 4);
+    }
+
+    #[test]
+    fn reverse_selection_deletes_only_the_selected_characters() {
+        for backwards in [true, false] {
+            let mut t = Text::new("Aé🚲B");
+            t.go_to("Aé🚲".len(), false);
+            t.left(false, true);
+            t.left(false, true);
+            assert_eq!(t.selected(), "é🚲");
+            if backwards { t.backspace(true) } else { t.delete(true) }
+            assert_eq!((t.as_str(), t.caret()), ("AB", 1));
+            assert!(t.undo());
+            assert_eq!((t.as_str(), t.caret()), ("Aé🚲B", 1));
+        }
+    }
+
+    #[test]
+    fn the_undo_limit_discards_only_the_oldest_complete_steps() {
+        let mut t = typed("first");
+        for _ in 0..MAX_UNDO {
+            t.insert("🔖");
+        }
+        for _ in 0..MAX_UNDO {
+            assert!(t.undo());
+        }
+        assert_eq!(t.as_str(), "first");
+        assert!(!t.undo());
     }
 }

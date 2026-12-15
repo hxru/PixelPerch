@@ -78,8 +78,8 @@ impl Audio {
         let e = self.endpoint(eRender)?;
         unsafe {
             e.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null())?;
-            if v > 0.0 && e.GetMute()?.as_bool() {
-                e.SetMute(false, std::ptr::null())?;
+            if let Some(mute) = mute_for_level(v, e.GetMute()?.as_bool()) {
+                e.SetMute(mute, std::ptr::null())?;
             }
         }
         Ok(())
@@ -251,5 +251,28 @@ mod tests {
         let named = apps.iter().filter(|a| !a.name.is_empty()).count();
         println!("apps with sound sessions: {}, named: {named}", apps.len());
         assert_eq!(named, apps.len());
+    }
+}
+
+/// The mute a volume level `v` asks for, if it isn't so already: 0% mutes,
+/// as Windows' own slider does, since a level of 0 alone still lets a faint
+/// sound through on some devices (#83); any level above unmutes.
+fn mute_for_level(v: f32, muted: bool) -> Option<bool> {
+    let silent = v <= 0.0;
+    (silent != muted).then_some(silent)
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn the_slider_at_zero_mutes_and_above_zero_unmutes() {
+        // #83: at 0% Windows still lets a faint sound through unless muted.
+        assert_eq!(mute_for_level(0.0, false), Some(true));
+        assert_eq!(mute_for_level(0.0, true), None, "already muted");
+        assert_eq!(mute_for_level(0.3, true), Some(false));
+        assert_eq!(mute_for_level(0.3, false), None);
+        assert_eq!(mute_for_level(-0.1, false), Some(true), "clamped to 0");
     }
 }
