@@ -31,6 +31,13 @@ pub fn parse_lrc(s: &str) -> Vec<LyricLine> {
         let text = rest.trim();
         out.extend(stamps.into_iter().map(|at_ms| LyricLine { at_ms, text: text.to_string() }));
     }
+    // LRC offset is a signed correction to playback time (positive advances lyrics).
+    let offset = s.lines().filter_map(|line| {
+        line.trim().strip_prefix("[offset:")?.strip_suffix(']')?.trim().parse::<i64>().ok()
+    }).last().unwrap_or(0).clamp(-60_000, 60_000);
+    for line in &mut out {
+        line.at_ms = (i64::from(line.at_ms) - offset).clamp(0, i64::from(u32::MAX)) as u32;
+    }
     out.sort_by_key(|l| l.at_ms);
     out
 }
@@ -126,14 +133,25 @@ pub fn clean_terms(title: &str, artist: &str) -> (String, String) {
     (t, a)
 }
 
-fn search(net: &Net, title: &str, artist: &str, duration_ms: u64) -> windows::core::Result<Vec<LyricLine>> {
+fn search(net: &Net, title: &str, artist: &str, album: &str, duration_ms: u64) -> windows::core::Result<Vec<LyricLine>> {
     let url = format!("https://lrclib.net/api/search?artist_name={}&track_name={}", url_encode(artist), url_encode(title));
     let Some(serde_json::Value::Array(hits)) = net.json(&url)? else { return Ok(Vec::new()) };
     let close = |h: &&serde_json::Value| {
         let d = h.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) * 1000.0;
         duration_ms == 0 || (d - duration_ms as f64).abs() <= DURATION_SLACK_MS as f64
     };
-    Ok(hits.iter().filter(close).find_map(synced).unwrap_or_default())
+    let norm = |s: &str| s.trim().to_lowercase();
+    let mut candidates: Vec<_> = hits.iter().filter(close).filter_map(|h| {
+        let lines = synced(h)?;
+        let field = |name: &str| norm(h.get(name).and_then(|v| v.as_str()).unwrap_or(""));
+        let duration = h.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0;
+        let score = (field("trackName") == norm(title), field("artistName") == norm(artist),
+            !album.is_empty() && field("albumName") == norm(album));
+        let error = if duration_ms == 0 { 0 } else { (duration - duration_ms as f64).abs() as u64 };
+        Some((score, error, lines))
+    }).collect();
+    candidates.sort_by(|a,b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    Ok(candidates.into_iter().next().map(|(_,_,lines)| lines).unwrap_or_default())
 }
 
 fn lookup(q: &TrackQuery) -> windows::core::Result<Vec<LyricLine>> {
@@ -150,7 +168,7 @@ fn lookup(q: &TrackQuery) -> windows::core::Result<Vec<LyricLine>> {
     if let Some(lines) = net.json(&exact)?.as_ref().and_then(synced) {
         return Ok(lines);
     }
-    let found = search(&net, title, artist, q.duration_ms)?;
+    let found = search(&net, title, artist, &q.album, q.duration_ms)?;
     if !found.is_empty() {
         return Ok(found);
     }
@@ -158,7 +176,7 @@ fn lookup(q: &TrackQuery) -> windows::core::Result<Vec<LyricLine>> {
     if (t.as_str(), a.as_str()) == (title.as_str(), artist.as_str()) || t.is_empty() {
         return Ok(found);
     }
-    search(&net, &t, &a, q.duration_ms)
+    search(&net, &t, &a, &q.album, q.duration_ms)
 }
 
 #[cfg(test)]
@@ -188,6 +206,12 @@ mod tests {
     fn ignores_metadata_tags() {
         let v = parse_lrc("[ar:Someone]\n[ti:Song]\n[length: 03:20]\n[00:01.00]Hi\nno stamp here");
         assert_eq!(v, [l(1_000, "Hi")]);
+    }
+
+    #[test]
+    fn lrc_offset_advances_or_delays_stamps() {
+        assert_eq!(parse_lrc("[offset:+500]\n[00:02.00]x"), [l(1500, "x")]);
+        assert_eq!(parse_lrc("[offset:-500]\n[00:02.00]x"), [l(2500, "x")]);
     }
 
     #[test]

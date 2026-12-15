@@ -129,8 +129,19 @@ impl MusicService {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            if let Err(e) = init(&weak) {
-                log::debug(&format!("media sessions unavailable: {e}"));
+            loop {
+                if weak.upgrade().is_none() { break; }
+                match init(&weak) {
+                    Ok(()) => break,
+                    Err(e) => log::debug(&format!("media sessions unavailable: {e}")),
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            // Events are the fast path; polling repairs missed media changes.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if weak.upgrade().is_none() { break; }
+                refresh(&weak);
             }
         });
         if let Err(e) = spawned {
@@ -280,8 +291,14 @@ fn refresh(weak: &Weak<Shared>) {
         .collect();
     // Prefer exactly Windows' current session object when ids repeat (browser tabs).
     let player = PLAYER.lock().map(|p| p.clone()).unwrap_or_default();
-    let pick = prefer(&states, &player).or_else(|| {
-        pick_session(&states, current_id.as_deref()).map(|i| if !states[i].playing && current.is_some() { current.unwrap_or(i) } else { i })
+    let pick = prefer(&states, &player).map(|i| {
+        current.filter(|&c| states[c].id.eq_ignore_ascii_case(&states[i].id)
+            && states[c].playing == states[i].playing).unwrap_or(i)
+    }).or_else(|| {
+        pick_session(&states, current_id.as_deref()).map(|i| {
+            current.filter(|&c| !states[i].playing ||
+                (states[c].playing && states[c].id == states[i].id)).unwrap_or(i)
+        })
     });
 
     let snap = pick.and_then(|i| snapshot(&mut st, i));
@@ -305,10 +322,11 @@ fn refresh(weak: &Weak<Shared>) {
     if changed {
         st.last_sent = Some(snap.clone());
     }
-    drop(st);
+    // Queue snapshots in the same order as the serialized reads.
     if changed {
         shared.tx.send(AppEvent::Media(snap));
     }
+    drop(st);
     if retry {
         let w = weak.clone();
         let spawned = std::thread::Builder::new().name("music-art".into()).spawn(move || {
