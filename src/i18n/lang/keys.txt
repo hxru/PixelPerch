@@ -119,6 +119,7 @@ Delete it?
 Delete settings and history too
 Desktop PCs only
 Disconnect
+Disconnected
 Display
 Drag all
 Drag over an area, or click a window  ·  Enter takes everything  ·  Esc
