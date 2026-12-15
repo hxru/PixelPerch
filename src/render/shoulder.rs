@@ -111,6 +111,32 @@ pub fn body_clip(hang: Option<Edge>, size: Vector2, radius: f32, shoulder: f32) 
     }
 }
 
+// One physical pixel of bleed behind the body covers the fractional-pixel
+// seam between the independently antialiased clips. The outer curve is unchanged.
+const JOIN_BLEED: f32 = 1.0;
+
+fn joined_piece(edge: Edge, s: f32, first: bool) -> Vec<Vector2> {
+    let mut pts = shoulder_points(s, first);
+    let inner = if first { s } else { 0.0 };
+    let extended = if first { s + JOIN_BLEED } else { -JOIN_BLEED };
+    // Keep the original arc endpoint; extend the straight joining side only.
+    pts[1].x = extended;
+    pts.insert(2, Vector2 { x: extended, y: s });
+    debug_assert_eq!(pts[3].x, inner);
+    // Shift the second piece inward in its local coordinates so the clip
+    // fits in the enlarged sprite. Its placement compensates for this shift.
+    let shift = if first { 0.0 } else { JOIN_BLEED };
+    pts.into_iter().map(|p| {
+        let x = p.x + shift;
+        match edge {
+            Edge::Top => Vector2 { x, y: p.y },
+            Edge::Bottom => Vector2 { x, y: s - p.y },
+            Edge::Left => Vector2 { x: p.y, y: x },
+            Edge::Right => Vector2 { x: s - p.y, y: x },
+        }
+    }).collect()
+}
+
 fn path(factory: &ID2D1Factory1, pts: &[Vector2]) -> Result<CompositionPath> {
     let geo = polygon(&factory.cast()?, pts)?;
     let source: IGeometrySource2D = GeometrySource { geo, pts: pts.to_vec() }.into();
@@ -194,16 +220,21 @@ impl Shoulders {
             return Ok(());
         }
         if (s - self.size_px).abs() > 0.01 || edge != self.edge {
-            const EXPR: &str = "Vector3(island.Offset.X + ax * (island.Size.X - s), island.Offset.Y + ay * (island.Size.Y - s), 0)";
+            const EXPR: &str = "Vector3(island.Offset.X + ax * (island.Size.X - pw), island.Offset.Y + ay * (island.Size.Y - ph), 0)";
             for (i, p) in self.pieces.iter().enumerate() {
                 let first = i == 0;
-                p.root.SetSize(Vector2 { x: s, y: s })?;
-                let geo = self.c.CreatePathGeometryWithPath(&path(&self.factory, &shoulder_piece(edge, s, first))?)?;
+                let (pw, ph) = match edge {
+                    Edge::Top | Edge::Bottom => (s + JOIN_BLEED, s),
+                    Edge::Left | Edge::Right => (s, s + JOIN_BLEED),
+                };
+                p.root.SetSize(Vector2 { x: pw, y: ph })?;
+                let geo = self.c.CreatePathGeometryWithPath(&path(&self.factory, &joined_piece(edge, s, first))?)?;
                 p.root.SetClip(&self.c.CreateGeometricClipWithGeometry(&geo)?)?;
                 let (ax, ay) = shoulder_corner(edge, first);
                 let a = self.c.CreateExpressionAnimationWithExpression(&HSTRING::from(EXPR))?;
                 a.SetReferenceParameter(&HSTRING::from("island"), &self.island)?;
-                a.SetScalarParameter(&HSTRING::from("s"), s)?;
+                a.SetScalarParameter(&HSTRING::from("pw"), pw)?;
+                a.SetScalarParameter(&HSTRING::from("ph"), ph)?;
                 a.SetScalarParameter(&HSTRING::from("ax"), ax)?;
                 a.SetScalarParameter(&HSTRING::from("ay"), ay)?;
                 p.root.StartAnimation(&HSTRING::from("Offset"), &a)?;
@@ -284,6 +315,29 @@ mod tests {
         assert_eq!(body_clip(Some(Edge::Right), tall, 12.0, 8.0), (v(0.0, 8.0), v(52.0, 84.0)));
         // Floating: the whole island, all corners round.
         assert_eq!(body_clip(None, size, 12.0, 0.0), (v(0.0, 0.0), size));
+    }
+
+    #[test]
+    fn joined_shoulders_bleed_inward_without_changing_outer_arc() {
+        let s = 12.0;
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            for first in [true, false] {
+                let p = joined_piece(edge, s, first);
+                let (w,h) = match edge {
+                    Edge::Top | Edge::Bottom => (s+JOIN_BLEED,s),
+                    Edge::Left | Edge::Right => (s,s+JOIN_BLEED),
+                };
+                assert!(p.iter().all(|v| (0.0..=w).contains(&v.x) && (0.0..=h).contains(&v.y)));
+                let shift = if first { 0.0 } else { JOIN_BLEED };
+                let original = shoulder_piece(edge,s,first);
+                for (point,old) in p[3..].iter().zip(&original[2..]) {
+                    match edge {
+                        Edge::Top | Edge::Bottom => assert!((point.x-shift-old.x).abs()<0.0001 && (point.y-old.y).abs()<0.0001),
+                        Edge::Left | Edge::Right => assert!((point.x-old.x).abs()<0.0001 && (point.y-shift-old.y).abs()<0.0001),
+                    }
+                }
+            }
+        }
     }
 
     #[test]

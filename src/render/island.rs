@@ -342,12 +342,17 @@ impl IslandVisual {
             let c=&self.dev_compositor;
             let (offset_expr,size_expr)=match hang {
                 None => ("Vector2(sh,0)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y)"),
-                Some(Edge::Top) => ("Vector2(sh,-props.radius.X)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y+props.radius.X)"),
-                Some(Edge::Bottom) => ("Vector2(sh,0)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y+props.radius.X)"),
-                Some(Edge::Left) => ("Vector2(-props.radius.X,sh)","Vector2(island.Size.X+props.radius.X,Max(1,island.Size.Y-2*sh))"),
-                Some(Edge::Right) => ("Vector2(0,sh)","Vector2(island.Size.X+props.radius.X,Max(1,island.Size.Y-2*sh))"),
+                Some(Edge::Top) => ("Vector2(sh,-Min(props.radius.X,island.Size.Y/2))","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y+Min(props.radius.X,island.Size.Y/2))"),
+                Some(Edge::Bottom) => ("Vector2(sh,0)","Vector2(Max(1,island.Size.X-2*sh),island.Size.Y+Min(props.radius.X,island.Size.Y/2))"),
+                Some(Edge::Left) => ("Vector2(-Min(props.radius.X,island.Size.X/2),sh)","Vector2(island.Size.X+Min(props.radius.X,island.Size.X/2),Max(1,island.Size.Y-2*sh))"),
+                Some(Edge::Right) => ("Vector2(0,sh)","Vector2(island.Size.X+Min(props.radius.X,island.Size.X/2),Max(1,island.Size.Y-2*sh))"),
             };
-            for (property,expr) in [("Offset",offset_expr),("Size",size_expr),("CornerRadius","props.radius")] {
+            let radius_expr=match hang {
+                Some(Edge::Top)|Some(Edge::Bottom) => "Vector2(Min(props.radius.X,island.Size.Y/2),Min(props.radius.X,island.Size.Y/2))",
+                Some(Edge::Left)|Some(Edge::Right) => "Vector2(Min(props.radius.X,island.Size.X/2),Min(props.radius.X,island.Size.X/2))",
+                None => "props.radius",
+            };
+            for (property,expr) in [("Offset",offset_expr),("Size",size_expr),("CornerRadius",radius_expr)] {
                 let binding=c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
                 binding.SetReferenceParameter(&HSTRING::from("island"),&self.island)?;
                 binding.SetReferenceParameter(&HSTRING::from("props"),&self.shape_props)?;
