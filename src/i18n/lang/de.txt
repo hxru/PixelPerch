@@ -680,3 +680,4 @@ Which assistants the AI tab shows	Welche Assistenten der KI-Tab zeigt
 Pop up when Windows' banners are off	Auch bei ausgeschalteten Windows-Bannern einblenden
 Turn off an app's banners in Windows to see it only here	Schalten Sie die Banner einer App in Windows aus, um sie nur hier zu sehen
 Support PixelPerch	PixelPerch unterstützen
+Disconnected	Getrennt

@@ -680,3 +680,4 @@ Which assistants the AI tab shows	Les assistants que montre l'onglet IA
 Pop up when Windows' banners are off	Afficher même si les bannières de Windows sont désactivées
 Turn off an app's banners in Windows to see it only here	Désactivez les bannières d'une app dans Windows pour la voir seulement ici
 Support PixelPerch	Soutenir PixelPerch
+Disconnected	Déconnecté
