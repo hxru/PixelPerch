@@ -55,6 +55,10 @@ pub enum AppEvent {
     CapsLock(bool),
     Brightness(u8),
     BluetoothConnected { name: String, battery: Option<u8> },
+    /// A Bluetooth device that was connected went away (#74).
+    BluetoothDisconnected { name: String },
+    /// The Wi-Fi network `name` was joined, or left (#74).
+    WifiChanged { name: String, connected: bool },
     /// The default audio device changed; re-bind volume watchers.
     AudioDeviceChanged,
     /// The media session to show changed (None: nothing is playing anywhere).

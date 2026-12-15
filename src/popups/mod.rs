@@ -21,6 +21,10 @@ pub enum PopupKind {
     Caps(bool),
     Brightness(u8),
     Bluetooth { name: String, battery: Option<u8> },
+    /// A Bluetooth device went away (#74).
+    BluetoothGone { name: String },
+    /// A Wi-Fi network joined, or left (#74).
+    Wifi { name: String, connected: bool },
     Error(String),
     /// The Widgets tab's timer ran out.
     Timer { minutes: u32 },
@@ -47,7 +51,7 @@ impl PopupKind {
             PopupKind::Reminder { .. } => REMINDER_MS,
             PopupKind::SmartReminder { duration_ms, .. } => *duration_ms,
             PopupKind::Notification { body, .. } if !body.trim().is_empty() => 5000,
-            PopupKind::Bluetooth { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
+            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
             _ => configured,
         }
     }
@@ -56,7 +60,7 @@ impl PopupKind {
     pub fn size(&self) -> SizeClass {
         match self {
             PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Mic(_) | PopupKind::Caps(_) => SizeClass::Level,
-            PopupKind::Bluetooth { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::SmartReminder { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => {
+            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::SmartReminder { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => {
                 SizeClass::Popup
             },
         }
@@ -183,6 +187,11 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
                 None => tr("Connected").into(),
             };
             ('\u{E702}', name.clone(), detail, None)
+        }
+        PopupKind::BluetoothGone { name } => ('\u{E702}', name.clone(), tr("Disconnected").into(), None),
+        PopupKind::Wifi { name, connected } => {
+            let word = if *connected { tr("Connected") } else { tr("Disconnected") };
+            ('\u{E701}', name.clone(), word.into(), None)
         }
         PopupKind::Error(msg) => ('\u{E783}', tr("Settings error").into(), msg.clone(), None),
         PopupKind::Timer { minutes } => ('\u{E916}', tr("Time's up").into(), trf("Your {} minute timer", &[minutes]), None),
@@ -333,6 +342,20 @@ mod tests {
         assert_eq!((c.title.as_str(), c.detail.as_str(), c.level), ("Volume", "42%", Some(0.42)));
         let m = popup_content(&PopupKind::Volume { level: 0.42, muted: true });
         assert_eq!((m.glyph, m.detail.as_str()), ('\u{E74F}', "Muted"));
+    }
+
+    #[test]
+    fn a_device_or_network_that_goes_away_says_disconnected() {
+        // #74, with names made up here.
+        let b = popup_content(&PopupKind::BluetoothGone { name: "Buds".into() });
+        assert_eq!((b.glyph, b.title.as_str(), b.detail.as_str()), ('\u{E702}', "Buds", "Disconnected"));
+        let on = popup_content(&PopupKind::Wifi { name: "Home".into(), connected: true });
+        assert_eq!((on.title.as_str(), on.detail.as_str()), ("Home", "Connected"));
+        let off = popup_content(&PopupKind::Wifi { name: "Home".into(), connected: false });
+        assert_eq!(off.detail, "Disconnected");
+        for k in [PopupKind::BluetoothGone { name: "x".into() }, PopupKind::Wifi { name: "x".into(), connected: true }] {
+            assert_eq!(k.size(), SizeClass::Popup);
+        }
     }
 
     #[test]

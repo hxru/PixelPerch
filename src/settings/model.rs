@@ -248,6 +248,8 @@ pub fn pages() -> Vec<Page> {
                 row(k!("Caps Lock"), "", toggle("popups", "caps_lock", |c| c.popups.caps_lock)),
                 row(k!("Brightness"), "", toggle("popups", "brightness", |c| c.popups.brightness)),
                 row(k!("Bluetooth devices"), "", toggle("popups", "bluetooth", |c| c.popups.bluetooth)),
+                row("Bluetooth devices disconnecting", "", toggle("popups", "bluetooth_gone", |c| c.popups.bluetooth_gone)),
+                row(k!("Wi-Fi"), "When a network connects or disconnects", toggle("popups", "wifi", |c| c.popups.wifi)),
                 row(k!("Notifications"), k!("New notifications drop down from the island"), toggle("popups", "notifications", |c| c.popups.notifications)),
             ],
         },

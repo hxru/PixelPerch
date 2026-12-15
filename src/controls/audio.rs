@@ -118,6 +118,16 @@ impl Audio {
         Ok(())
     }
 
+    /// Mutes or unmutes every session of the program `key`.
+    pub fn set_app_mute(&self, key: &str, on: bool) -> Result<()> {
+        for (s, vol) in self.sessions() {
+            if s.key.eq_ignore_ascii_case(key) {
+                unsafe { vol.SetMute(on, std::ptr::null())? };
+            }
+        }
+        Ok(())
+    }
+
     /// The default speakers' live app sessions, without Windows' own sounds.
     fn sessions(&self) -> Vec<(Session, ISimpleAudioVolume)> {
         let read = || -> Result<Vec<(Session, ISimpleAudioVolume)>> {

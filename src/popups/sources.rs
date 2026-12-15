@@ -7,11 +7,13 @@
 //! - Brightness: `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` power notifications.
 //! - Bluetooth: `DeviceWatcher`s on connected Classic and LE devices.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
-use windows::Devices::Enumeration::{DeviceInformation, DeviceWatcher};
+use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationUpdate, DeviceWatcher};
+use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
 use windows::Foundation::{IReference, TypedEventHandler};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
@@ -102,6 +104,142 @@ impl Drop for Bound {
         unsafe {
             let _ = self.endpoint.UnregisterControlChangeNotify(&self.callback);
         }
+    }
+}
+
+// ----------------------------------------------------------------- wifi
+
+/// What a change of Wi-Fi network is worth a popup for: the network joined
+/// (`true`) or left (`false`). The same network again is nothing.
+pub fn wifi_change(before: Option<&str>, now: Option<&str>) -> Option<(String, bool)> {
+    match (before, now) {
+        (a, Some(b)) if a != Some(b) => Some((b.to_string(), true)),
+        (Some(a), None) => Some((a.to_string(), false)),
+        _ => None,
+    }
+}
+
+/// One reading of the Wi-Fi network (`None`: Windows couldn't say) against
+/// the `last` one (`None`: none yet). Unknown readings change nothing, and
+/// the first is only noted.
+pub fn wifi_step(last: &mut Option<Option<String>>, now: Option<Option<String>>) -> Option<(String, bool)> {
+    let now = now?;
+    let Some(before) = last.replace(now.clone()) else { return None };
+    wifi_change(before.as_deref(), now.as_deref())
+}
+
+/// The network a reading names: none when not joined, and `unnamed` when
+/// Windows won't give the name (Location off for apps).
+pub fn wifi_reading(joined: bool, name: Option<String>, unnamed: &str) -> Option<String> {
+    joined.then(|| name.filter(|s| !s.is_empty()).unwrap_or_else(|| unnamed.to_string()))
+}
+
+/// The Wi-Fi network this PC is on, with or without internet: `Some(None)`
+/// when on none or Wi-Fi is off, `None` when there's no Wi-Fi adapter.
+/// Asked of the adapter, not the list of networks around: Windows gives no
+/// list with Wi-Fi off or Location off (#74).
+fn wifi_now() -> Option<Option<String>> {
+    let wifi = crate::controls::wifi::Wifi::open()?;
+    let joined = wifi.joined();
+    let name = if joined { wifi.joined_name() } else { None };
+    Some(wifi_reading(joined, name, crate::i18n::tr("Wi-Fi")))
+}
+
+/// Watches for Wi-Fi networks joined and left (#74).
+pub struct WifiWatch {
+    token: i64,
+}
+
+impl WifiWatch {
+    pub fn new(tx: EventSender) -> Result<Self> {
+        let last: Arc<Mutex<Option<Option<String>>>> = Arc::default();
+        // What it is on now is no news; read away from the island's thread.
+        let first = last.clone();
+        crate::net::spawn("wifi-watch", move || {
+            if let Ok(mut l) = first.lock() {
+                wifi_step(&mut l, wifi_now());
+            }
+        });
+        let handler = NetworkStatusChangedEventHandler::new(move |_| {
+            // Read under the lock: Windows says it in bursts, and readings
+            // finished out of turn would leave the wrong one last.
+            if let Ok(mut l) = last.lock()
+                && let Some((name, connected)) = wifi_step(&mut l, wifi_now())
+            {
+                tx.send(AppEvent::WifiChanged { name, connected });
+            }
+            Ok(())
+        });
+        Ok(WifiWatch { token: NetworkInformation::NetworkStatusChanged(&handler)? })
+    }
+}
+
+impl Drop for WifiWatch {
+    fn drop(&mut self) {
+        let _ = NetworkInformation::RemoveNetworkStatusChanged(self.token);
+    }
+}
+
+#[cfg(test)]
+mod wifi_tests {
+    use super::*;
+
+    #[test]
+    fn joining_leaving_or_switching_networks_is_news() {
+        // #74, with names made up here.
+        assert_eq!(wifi_change(None, Some("Home")), Some(("Home".to_string(), true)));
+        assert_eq!(wifi_change(Some("Home"), None), Some(("Home".to_string(), false)));
+        assert_eq!(wifi_change(Some("Home"), Some("Cafe")), Some(("Cafe".to_string(), true)));
+    }
+
+    #[test]
+    fn an_unknown_reading_changes_nothing_and_the_first_is_only_noted() {
+        let home = || Some("Home".to_string());
+        // Not read yet: the first reading is where it stands, no popup.
+        let mut last: Option<Option<String>> = None;
+        assert_eq!(wifi_step(&mut last, Some(home())), None);
+        assert_eq!(last, Some(home()));
+        // Windows couldn't say (roaming, waking): neither news nor a change.
+        assert_eq!(wifi_step(&mut last, None), None);
+        assert_eq!(last, Some(home()));
+        // Then it truly left.
+        assert_eq!(wifi_step(&mut last, Some(None)), Some(("Home".to_string(), false)));
+        assert_eq!(last, Some(None));
+    }
+
+    #[test]
+    fn the_same_network_again_is_not() {
+        // Windows says the network changed several times for one change.
+        assert_eq!(wifi_change(Some("Home"), Some("Home")), None);
+        assert_eq!(wifi_change(None, None), None);
+    }
+
+    #[test]
+    fn wifi_switched_off_and_on_again_says_disconnected_then_connected() {
+        // #74: with Wi-Fi off Windows lists no networks at all, but the
+        // adapter itself still says it is on none.
+        assert_eq!(wifi_reading(false, None, "Wi-Fi"), None);
+        assert_eq!(wifi_reading(true, Some("Home".into()), "Wi-Fi"), Some("Home".to_string()));
+        let mut last = Some(Some("Home".to_string()));
+        let off = wifi_step(&mut last, Some(wifi_reading(false, None, "Wi-Fi")));
+        assert_eq!(off, Some(("Home".to_string(), false)));
+        let on = wifi_step(&mut last, Some(wifi_reading(true, Some("Home".into()), "Wi-Fi")));
+        assert_eq!(on, Some(("Home".to_string(), true)));
+    }
+
+    #[test]
+    #[ignore = "reads this PC's Wi-Fi; prints yes/no only"]
+    fn live_wifi_is_read_from_the_adapter() {
+        let Some(w) = crate::controls::wifi::Wifi::open() else { return println!("adapter no") };
+        let joined = w.joined();
+        println!("adapter yes joined {} named {} list {}", joined, w.joined_name().is_some(), w.networks().is_ok());
+    }
+
+    #[test]
+    fn a_network_windows_wont_name_is_called_wi_fi() {
+        // Windows hides the name when Location is off for apps.
+        assert_eq!(wifi_reading(true, None, "Wi-Fi"), Some("Wi-Fi".to_string()));
+        assert_eq!(wifi_reading(true, Some(String::new()), "Wi-Fi"), Some("Wi-Fi".to_string()));
     }
 }
 
@@ -237,7 +375,7 @@ pub fn brightness_from_broadcast(wparam: WPARAM, lparam: LPARAM) -> Option<u8> {
 /// `DEVPKEY_Bluetooth_Battery`, when the device exposes it.
 const BATTERY_KEY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
 
-/// Watches for Bluetooth devices connecting (Classic and LE).
+/// Watches for Bluetooth devices connecting and going away (Classic and LE).
 pub struct BluetoothWatch {
     watchers: Vec<DeviceWatcher>,
 }
@@ -255,22 +393,35 @@ impl BluetoothWatch {
             // Devices already connected at startup arrive before
             // EnumerationCompleted; only later arrivals are "just connected".
             let ready = Arc::new(AtomicBool::new(false));
+            // Names by device id: a device going away is known only by its id.
+            let names: Arc<Mutex<HashMap<String, String>>> = Arc::default();
             let r = ready.clone();
             w.EnumerationCompleted(&TypedEventHandler::new(move |_, _| {
                 r.store(true, Ordering::Relaxed);
                 Ok(())
             }))?;
-            let tx = tx.clone();
+            let (added_tx, known) = (tx.clone(), names.clone());
+            let (gone_tx, gone_ready) = (tx.clone(), ready.clone());
             w.Added(&TypedEventHandler::new(move |_, info: windows::core::Ref<DeviceInformation>| {
-                if !ready.load(Ordering::Relaxed) {
+                let Some(info) = info.as_ref() else { return Ok(()) };
+                let name = info.Name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                if name.is_empty() {
                     return Ok(());
                 }
-                if let Some(info) = info.as_ref() {
-                    let name = info.Name().map(|n| n.to_string_lossy()).unwrap_or_default();
-                    let battery = read_battery(info);
-                    if !name.is_empty() {
-                        tx.send(AppEvent::BluetoothConnected { name, battery });
-                    }
+                if let (Ok(id), Ok(mut m)) = (info.Id(), known.lock()) {
+                    m.insert(id.to_string_lossy(), name.clone());
+                }
+                if ready.load(Ordering::Relaxed) {
+                    added_tx.send(AppEvent::BluetoothConnected { name, battery: read_battery(info) });
+                }
+                Ok(())
+            }))?;
+            w.Removed(&TypedEventHandler::new(move |_, update: windows::core::Ref<DeviceInformationUpdate>| {
+                let Some(id) = update.as_ref().and_then(|u| u.Id().ok()) else { return Ok(()) };
+                let name = names.lock().ok().and_then(|mut m| m.remove(&id.to_string_lossy()));
+                // Gone while the first list was still coming is no news.
+                if let Some(name) = name.filter(|_| gone_ready.load(Ordering::Relaxed)) {
+                    gone_tx.send(AppEvent::BluetoothDisconnected { name });
                 }
                 Ok(())
             }))?;

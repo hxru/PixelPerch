@@ -6,8 +6,9 @@ use crate::i18n::trf;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::NetworkManagement::WiFi::{
     DOT11_BSS_TYPE, WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
-    WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
-    WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, wlan_connection_mode_profile,
+    WLAN_CONNECTION_ATTRIBUTES, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_INTERFACE_STATE, WLAN_INTF_OPCODE, WlanCloseHandle,
+    WlanConnect, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanScan,
+    wlan_connection_mode_profile, wlan_interface_state_connected, wlan_intf_opcode_current_connection, wlan_intf_opcode_interface_state,
 };
 use windows::core::{GUID, PCWSTR};
 
@@ -180,6 +181,35 @@ impl Wifi {
 
     pub fn disconnect(&self) {
         unsafe { WlanDisconnect(self.handle, &self.iface, None) };
+    }
+
+    /// Whether the adapter is on a network now. Asked of the adapter itself,
+    /// so it answers with Wi-Fi switched off (as "no") and with Location off,
+    /// when Windows won't list networks. Unreadable counts as on none.
+    pub fn joined(&self) -> bool {
+        self.query(wlan_intf_opcode_interface_state, |p| unsafe { *p.cast::<WLAN_INTERFACE_STATE>() }) == Some(wlan_interface_state_connected)
+    }
+
+    /// The name of the network it is on; None when Windows won't say
+    /// (Location off for apps) or it is on none.
+    pub fn joined_name(&self) -> Option<String> {
+        self.query(wlan_intf_opcode_current_connection, |p| {
+            let ssid = unsafe { &(*p.cast::<WLAN_CONNECTION_ATTRIBUTES>()).wlanAssociationAttributes.dot11Ssid };
+            ssid_text(ssid.uSSIDLength, &ssid.ucSSID)
+        })
+        .filter(|s| !s.is_empty())
+    }
+
+    /// One answer about the adapter, read by `read` before Windows' copy is freed.
+    fn query<T>(&self, what: WLAN_INTF_OPCODE, read: impl FnOnce(*const core::ffi::c_void) -> T) -> Option<T> {
+        let (mut size, mut data) = (0u32, std::ptr::null_mut());
+        let r = unsafe { WlanQueryInterface(self.handle, &self.iface, what, None, &mut size, &mut data, None) };
+        if r != 0 || data.is_null() {
+            return None;
+        }
+        let out = read(data.cast_const());
+        unsafe { WlanFreeMemory(data) };
+        Some(out)
     }
 }
 

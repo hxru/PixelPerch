@@ -51,6 +51,9 @@ const GLYPH_TASKBAR: char = '\u{E75B}';
 const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PLAY: char = '\u{E768}';
 const GLYPH_REFRESH: char = '\u{E72C}';
+/// The pulse the island's own Task Manager tab wears too.
+const GLYPH_TASK_MANAGER: char = '\u{E9D9}';
+const TASK_MANAGER_EXE: &str = "taskmgr.exe";
 
 /// A line of an app's right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +108,8 @@ fn task_lines(pinned: bool, windows: usize, end_task: bool) -> Vec<TaskLine> {
 enum DockLine {
     /// Install the update that is ready.
     Update,
+    /// Windows' Task Manager, as on Windows' own taskbar menu.
+    TaskManager,
     Settings,
     /// Pause the notch, or show it again while paused.
     Pause(bool),
@@ -119,6 +124,7 @@ impl DockLine {
     fn label(self) -> &'static str {
         match self {
             DockLine::Update => k!("Install update"),
+            DockLine::TaskManager => k!("Task Manager"),
             DockLine::Settings => k!("Settings"),
             DockLine::Pause(paused) => if paused { k!("Show notch") } else { k!("Pause notch") },
             DockLine::Autohide(on) => if on { k!("Turn auto-hide on") } else { k!("Turn auto-hide off") },
@@ -131,6 +137,7 @@ impl DockLine {
     fn glyph(self) -> Option<char> {
         match self {
             DockLine::Update => None,
+            DockLine::TaskManager => Some(GLYPH_TASK_MANAGER),
             DockLine::Settings => Some(GLYPH_SETTINGS),
             DockLine::Pause(paused) => Some(if paused { GLYPH_PLAY } else { GLYPH_PAUSE }),
             DockLine::Autohide(on) => Some(if on { GLYPH_UNPIN } else { GLYPH_PIN }),
@@ -143,6 +150,7 @@ impl DockLine {
     fn cmd(self) -> MenuCmd {
         match self {
             DockLine::Update => MenuCmd::Run(TrayCommand::Update),
+            DockLine::TaskManager => MenuCmd::Start(TASK_MANAGER_EXE.into()),
             DockLine::Settings => MenuCmd::Run(TrayCommand::OpenSettings),
             DockLine::Pause(_) => MenuCmd::Run(TrayCommand::TogglePause),
             DockLine::Autohide(on) => MenuCmd::SetAutohide(on),
@@ -153,14 +161,15 @@ impl DockLine {
     }
 }
 
-/// The dock menu's lines, top to bottom: a ready update first, then
-/// Settings and Pause, auto-hide, Windows' taskbar back while ours replaces
+/// The dock menu's lines, top to bottom: a ready update first, Task Manager,
+/// then Settings and Pause, auto-hide, Windows' taskbar back while ours replaces
 /// it, and Restart and Quit last.
 fn dock_lines(paused: bool, hides: bool, windows_taskbar: bool, update: bool) -> Vec<DockLine> {
     let mut v = Vec::new();
     if update {
         v.push(DockLine::Update);
     }
+    v.push(DockLine::TaskManager);
     v.push(DockLine::Settings);
     v.push(DockLine::Pause(paused));
     v.push(DockLine::Autohide(!hides));
@@ -1001,11 +1010,22 @@ mod tests {
     }
 
     #[test]
+    fn the_dock_menu_opens_windows_task_manager_like_windows_taskbar_does() {
+        let lines = dock_lines(false, true, true, false);
+        assert_eq!(lines[0], DockLine::TaskManager);
+        assert_eq!(DockLine::TaskManager.label(), "Task Manager");
+        assert!(matches!(DockLine::TaskManager.cmd(), MenuCmd::Start(ref e) if e == "taskmgr.exe"));
+        // A ready update still comes first.
+        assert_eq!(dock_lines(false, true, true, true)[..2], [DockLine::Update, DockLine::TaskManager]);
+    }
+
+    #[test]
     fn the_dock_menu_keeps_pixelperchs_commands_for_a_hidden_tray_icon() {
         // No update ready, notch showing, auto-hide on, our bar replacing Windows'.
         assert_eq!(
             dock_lines(false, true, true, false),
             [
+                DockLine::TaskManager,
                 DockLine::Settings,
                 DockLine::Pause(false),
                 DockLine::Autohide(false),
