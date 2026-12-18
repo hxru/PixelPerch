@@ -20,7 +20,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, GetWindowThreadProcessId,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    GWL_EXSTYLE,
     HWND_TOPMOST, IsIconic, IsWindowVisible, KillTimer, MA_NOACTIVATE,
     RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
@@ -173,9 +174,18 @@ impl Overlay {
         }
         true
     }
-    fn show(&self)->bool{
+    fn show(&self,dock:HWND)->bool{
         unsafe{
-            SetWindowPos(self.hwnd,Some(HWND_TOPMOST),self.frame.left,self.frame.top,self.frame.width(),self.frame.height(),SWP_SHOWWINDOW|SWP_NOACTIVATE).is_ok()
+            // Genie is a temporary window image, not part of the task icon.
+            // Keep it directly behind the existing topmost dock so even a
+            // transparent dock draws its real icons over the shrinking image.
+            // Do not change the dock's own position or z-order.
+            let after=if self.genie.is_some(){
+                if dock.0.is_null() || !IsWindowVisible(dock).as_bool()
+                    || (GetWindowLongPtrW(dock,GWL_EXSTYLE)&WS_EX_TOPMOST.0 as isize)==0{return false;}
+                dock
+            }else{HWND_TOPMOST};
+            SetWindowPos(self.hwnd,Some(after),self.frame.left,self.frame.top,self.frame.width(),self.frame.height(),SWP_SHOWWINDOW|SWP_NOACTIVATE).is_ok()
             && SetTimer(Some(self.hwnd),TIMER,FRAME_MS,None)!=0
         }
     }
@@ -289,7 +299,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
 
 /// Only called for explicit task-icon clicks, never for shell events.
 /// Restore requires a location from a successful same-monitor minimise.
-pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,restoring:bool)->bool{
+pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,dock:HWND,restoring:bool)->bool{
     finish();
     prune();
     if !cfg.window_animations || cfg.window_effect==WindowEffect::Default ||
@@ -327,7 +337,7 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         crate::log::debug("window effect: renderer setup failed; using Windows");
         return false;
     };
-    if !overlay.frame(from,to,side,cfg.window_effect,if restoring{1.0}else{0.0}) || !overlay.show(){
+    if !overlay.frame(from,to,side,cfg.window_effect,if restoring{1.0}else{0.0}) || !overlay.show(dock){
         crate::log::debug("window effect: initial frame failed; using Windows");
         return false;
     }

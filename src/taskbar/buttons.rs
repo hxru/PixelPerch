@@ -480,12 +480,12 @@ impl Host {
             TaskClick::Launch => {super::window_fx::finish();self.launch_group(&group);}
             TaskClick::Activate(h) => {
                 let played=self.mode==super::Mode::Real && !super::paused() && anchor.is_some_and(|a|
-                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,true));
+                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,self.bars[i].hwnd,true));
                 if !played {super::window_fx::finish();winwatch::activate(h);}
             }
             TaskClick::Minimize(h) => {
                 let played=self.mode==super::Mode::Real && !super::paused() && anchor.is_some_and(|a|
-                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,false));
+                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,self.bars[i].hwnd,false));
                 if !played {super::window_fx::finish();winwatch::minimize(h);}
             }
             TaskClick::Choose => {
