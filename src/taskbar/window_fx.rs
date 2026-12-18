@@ -12,8 +12,8 @@ use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
-    DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DWMWA_EXTENDED_FRAME_BOUNDS,
-    DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
+    DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -74,14 +74,83 @@ fn bounds(h:HWND)->Option<RectI>{
 fn inside(r:RectI,m:RectI)->bool {
     r.width()>0 && r.height()>0 && r.left>=m.left && r.top>=m.top && r.right<=m.right && r.bottom<=m.bottom
 }
-/// Allow a Genie transition between two connected screens without changing
-/// the real window's monitor. Windows gets the fallback for spanning/offscreen
-/// windows or an unusually large desktop bounding rectangle.
-fn valid_transition_frame(from:RectI,to:RectI,source_monitor:RectI,dock_monitor:RectI)->Option<RectI>{
-    if !inside(from,source_monitor)||!inside(to,dock_monitor){return None;}
+/// Check a rectangle against the actual display union, not just the
+/// virtual bounding box (which can include gaps with portrait monitors).
+fn covered_by_displays(r:RectI,displays:&[RectI])->bool {
+    if r.width()<=0 || r.height()<=0{return false;}
+    let mut uncovered=vec![r];
+    for m in displays {
+        let mut next=Vec::new();
+        for u in uncovered {
+            let i=RectI{left:u.left.max(m.left),top:u.top.max(m.top),
+                right:u.right.min(m.right),bottom:u.bottom.min(m.bottom)};
+            if i.width()<=0 || i.height()<=0 {next.push(u);continue;}
+            for p in [
+                RectI{right:i.left,..u},
+                RectI{left:i.right,..u},
+                RectI{left:i.left,right:i.right,bottom:i.top,..u},
+                RectI{left:i.left,right:i.right,top:i.bottom,..u},
+            ] {
+                if p.width()>0 && p.height()>0{next.push(p);}
+            }
+        }
+        if next.is_empty(){return true;}
+        uncovered=next;
+    }
+    false
+}
+/// Support windows on one screen or spanning adjacent screens without
+/// moving them. Reject offscreen rectangles and oversized GPU frames.
+fn valid_transition_frame(from:RectI,to:RectI,source_displays:&[RectI],dock_monitor:RectI)->Option<RectI>{
+    if !covered_by_displays(from,source_displays)||!inside(to,dock_monitor){return None;}
     let frame=from.union(&to);
     if frame.width()>8192 || frame.height()>8192{return None;}
     Some(frame)
+}
+
+/// Only suppress the specific foreign window's DWM transition if its
+/// previous setting can be read and the write succeeds. Never touch the
+/// user's global animation setting. The guard is held just for the actual
+/// minimize/restore call and compositor handoff, not the animation lifetime.
+struct NativeTransitionGuard {
+    hwnd:HWND,
+    pid:u32,
+    previous:BOOL,
+}
+impl NativeTransitionGuard {
+    fn acquire(hwnd:HWND,pid:u32)->Option<Self>{
+        let mut previous=BOOL(0);
+        let read=unsafe{DwmGetWindowAttribute(hwnd,DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&mut previous as *mut BOOL).cast(),size_of::<BOOL>() as u32)};
+        if let Err(e)=read{
+            crate::log::debug(&format!("genie: native transition state unavailable ({e}); leaving Windows alone"));
+            return None;
+        }
+        if previous.as_bool(){return None;} // Already disabled by its owner.
+        let disabled=BOOL(1);
+        let result=unsafe{DwmSetWindowAttribute(hwnd,DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&disabled as *const BOOL).cast(),size_of::<BOOL>() as u32)};
+        if let Err(e)=result{
+            crate::log::debug(&format!("genie: native transition suppression unavailable ({e})"));
+            return None;
+        }
+        crate::log::debug("genie: native window transition suppressed for handoff");
+        Some(Self{hwnd,pid,previous})
+    }
+}
+impl Drop for NativeTransitionGuard {
+    fn drop(&mut self){
+        if process(self.hwnd)!=self.pid{return;}
+        let result=unsafe{DwmSetWindowAttribute(self.hwnd,DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&self.previous as *const BOOL).cast(),size_of::<BOOL>() as u32)};
+        if result.is_err(){crate::log::debug("genie: could not restore window transition setting");}
+    }
+}
+/// Give the compositor one opportunity to present the current overlay
+/// before changing the native window or releasing the overlay. This is
+/// only used at the two handoff boundaries, never on animation frames.
+fn flush_handoff(){
+    unsafe{let _=DwmFlush();}
 }
 fn target_icon(r:RectI)->RectI {
     let n=((r.width().min(r.height()) as f32)*0.72).round().max(1.0) as i32;
@@ -240,7 +309,13 @@ impl Motion {
     }
     fn finish(self){
         if self.restoring && self.valid() && unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){
+            let _native=if self.effect==WindowEffect::Genie{
+                NativeTransitionGuard::acquire(HWND(self.h as *mut _),self.pid)
+            }else{None};
             winwatch::activate(self.h);
+            // Keep the completed picture visible through the real restore.
+            // Re-enable native transitions only after the handoff.
+            if self.effect==WindowEffect::Genie{flush_handoff();}
         }
         // Overlay dropped even if the real window disappeared.
     }
@@ -326,12 +401,12 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     // clicked. A Genie image can cross connected displays in physical
     // screen coordinates; the real window is never moved. Keep the unchanged
     // single-monitor rule for the other experimental effects.
-    let source_monitor=if inside(from,monitor){Some(monitor)}
+    let source_displays=if inside(from,monitor){vec![monitor]}
         else if cfg.window_effect==WindowEffect::Genie{
-            crate::monitors::enumerate().into_iter().find(|m|inside(from,m.rect)).map(|m|m.rect)
-        }else{None};
+            crate::monitors::enumerate().into_iter().map(|m|m.rect).collect()
+        }else{vec![monitor]};
     let to=target_icon(anchor);
-    let Some(frame)=source_monitor.and_then(|m|valid_transition_frame(from,to,m,monitor))else{
+    let Some(frame)=valid_transition_frame(from,to,&source_displays,monitor)else{
         crate::log::debug("window effect: invalid monitor transition bounds; using Windows");
         return false;
     };
@@ -353,6 +428,9 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     }
     let duration=cfg.window_duration(restoring) as u64;
     if let Some(g)=&mut overlay.genie{
+        // Present the first frame at the original coordinates before the
+        // actual window is minimized, avoiding a desktop flash.
+        if !restoring{flush_handoff();}
         if !g.start(duration,restoring){
             crate::log::debug("window effect: compositor start failed; using Windows");
             return false;
@@ -368,7 +446,11 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
             while c.len()>REMEMBERED{c.pop_front();}
         });
         prune();
+        let _native=if cfg.window_effect==WindowEffect::Genie{
+            NativeTransitionGuard::acquire(hwnd,pid)
+        }else{None};
         winwatch::minimize(h);
+        if cfg.window_effect==WindowEffect::Genie && _native.is_some(){flush_handoff();}
     }
     true
 }
@@ -387,10 +469,31 @@ mod tests{
             RectI{left:0,top:1080,right:1920,bottom:2160},
         ]{
             let from=RectI{left:secondary.left+40,top:secondary.top+30,right:secondary.right-20,bottom:secondary.bottom-10};
-            assert_eq!(valid_transition_frame(from,dock,secondary,primary),Some(from.union(&dock)));
+            assert_eq!(valid_transition_frame(from,dock,&[secondary,primary],primary),Some(from.union(&dock)));
         }
         let offscreen=RectI{left:-100,top:0,right:100,bottom:300};
-        assert!(valid_transition_frame(offscreen,dock,primary,primary).is_none());
+        assert!(valid_transition_frame(offscreen,dock,&[primary],primary).is_none());
+    }
+    #[test]
+    fn genie_accepts_window_spanning_landscape_and_portrait(){
+        let main=RectI{left:0,top:0,right:1920,bottom:1080};
+        let portrait=RectI{left:1920,top:-400,right:3000,bottom:1520};
+        let dock=RectI{left:900,top:1020,right:940,bottom:1060};
+        let across=RectI{left:1450,top:240,right:2600,bottom:850};
+        assert_eq!(valid_transition_frame(across,dock,&[main,portrait],main),
+            Some(across.union(&dock)));
+        // The monitor seam is covered, but the empty space above the
+        // landscape display is not.
+        let gap=RectI{top:-100,..across};
+        assert!(valid_transition_frame(gap,dock,&[main,portrait],main).is_none());
+        // Scale/FadeScale still use the dock monitor alone.
+        assert!(valid_transition_frame(across,dock,&[main],main).is_none());
+        // Reversing layout and monitor order must work in physical pixels.
+        let left=RectI{left:-1080,top:-400,right:0,bottom:1520};
+        let span=RectI{left:-800,top:200,right:500,bottom:900};
+        assert_eq!(valid_transition_frame(span,dock,&[left,main],main),
+            Some(span.union(&dock)));
+        assert!(covered_by_displays(span,&[main,left]));
     }
     #[test]
     fn strips_start_and_end_at_exact_rectangles_on_all_edges(){
