@@ -477,10 +477,19 @@ impl Host {
     pub(super) fn click_task(&mut self, i: usize, g: usize, anchor: Option<RectI>) {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         match click_action(&group, self.tasks.active()) {
-            TaskClick::Launch => self.launch_group(&group),
-            TaskClick::Activate(h) => winwatch::activate(h),
-            TaskClick::Minimize(h) => winwatch::minimize(h),
+            TaskClick::Launch => {super::window_fx::finish();self.launch_group(&group);}
+            TaskClick::Activate(h) => {
+                let played=self.mode==super::Mode::Real && !super::paused() && anchor.is_some_and(|a|
+                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,true));
+                if !played {super::window_fx::finish();winwatch::activate(h);}
+            }
+            TaskClick::Minimize(h) => {
+                let played=self.mode==super::Mode::Real && !super::paused() && anchor.is_some_and(|a|
+                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,false));
+                if !played {super::window_fx::finish();winwatch::minimize(h);}
+            }
             TaskClick::Choose => {
+                super::window_fx::finish();
                 // More windows than fit as previews are listed instead.
                 if let Some(a) = anchor
                     && !(g < self.bars[i].shown_tasks() && self.show_peek(i, g))

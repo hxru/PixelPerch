@@ -1,0 +1,343 @@
+//! Experimental, opt-in dock-click window transitions. DWM owns the live
+//! window pictures; no screenshot bytes, global hooks or system animation
+//! preferences are changed. Every attempted transition can fall back to the
+//! ordinary activate/minimise path.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Once;
+use windows::Foundation::Numerics::Vector2;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
+    DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsIconic, IsWindowVisible, KillTimer, MA_NOACTIVATE,
+    RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{BOOL, Interface, PCWSTR, w};
+
+use crate::config::{CustomCfg, WindowEffect};
+use crate::layout::RectI;
+use crate::render::device::RenderDevice;
+use super::{geometry::Side, winwatch};
+
+const CLASS:PCWSTR=w!("PixelPerchWindowEffect");
+const TIMER:usize=1;
+const FRAME_MS:u32=16;
+const STRIPS:usize=16;
+const REMEMBERED:usize=32;
+
+#[derive(Clone,Copy)]
+struct Location {
+    hwnd:isize,
+    pid:u32,
+    rect:RectI,
+}
+
+thread_local! {
+    static ACTIVE:RefCell<Option<Motion>>=const{RefCell::new(None)};
+    // Geometry only. Never retain window pixels or content.
+    static LOCATIONS:RefCell<VecDeque<Location>>=const{RefCell::new(VecDeque::new())};
+}
+
+fn now()->u64 { unsafe{GetTickCount64()} }
+fn process(h:HWND)->u32 {
+    let mut pid=0;
+    unsafe{GetWindowThreadProcessId(h,Some(&mut pid));}
+    pid
+}
+fn bounds(h:HWND)->Option<RectI>{
+    let mut r=RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(h,DWMWA_EXTENDED_FRAME_BOUNDS,(&mut r as *mut RECT).cast(),size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(h,&mut r).ok()?;
+        }
+    }
+    let r=RectI{left:r.left,top:r.top,right:r.right,bottom:r.bottom};
+    (r.width()>0 && r.height()>0).then_some(r)
+}
+fn inside(r:RectI,m:RectI)->bool {
+    r.width()>0 && r.height()>0 && r.left>=m.left && r.top>=m.top && r.right<=m.right && r.bottom<=m.bottom
+}
+fn intersect(r:RectI,m:RectI)->RectI{
+    RectI{left:r.left.max(m.left),top:r.top.max(m.top),right:r.right.min(m.right),bottom:r.bottom.min(m.bottom)}
+}
+fn target_icon(r:RectI)->RectI {
+    let n=((r.width().min(r.height()) as f32)*0.72).round().max(1.0) as i32;
+    let x=r.left+(r.width()-n)/2;
+    let y=r.top+(r.height()-n)/2;
+    RectI{left:x,top:y,right:x+n,bottom:y+n}
+}
+fn lerp(a:i32,b:i32,t:f32)->i32 {(a as f32+(b-a) as f32*t).round() as i32}
+fn ease(t:f32)->f32{let x=t.clamp(0.0,1.0);x*x*(3.0-2.0*x)}
+fn cut(a:i32,b:i32,i:usize,n:usize)->i32{a+((b-a) as i64*i as i64/n as i64) as i32}
+
+/// Each strip uses a contiguous source and destination interval along the
+/// dock's inward axis. The cross-axis taper travels towards the dock.
+fn strip_destination(from:RectI,to:RectI,side:Side,effect:WindowEffect,i:usize,n:usize,t:f32)->RectI {
+    let p=ease(t);
+    let mid=(i as f32+0.5)/n as f32;
+    let near=if matches!(side,Side::Bottom|Side::Right){mid}else{1.0-mid};
+    let taper=if effect==WindowEffect::Genie {
+        (p+0.74*(std::f32::consts::PI*p).sin()*(near-0.5)).clamp(0.0,1.0)
+    }else{p};
+    let x0=lerp(from.left,to.left,p);let x1=lerp(from.right,to.right,p);
+    let y0=lerp(from.top,to.top,p);let y1=lerp(from.bottom,to.bottom,p);
+    if side.is_vertical(){
+        RectI{left:cut(x0,x1,i,n),right:cut(x0,x1,i+1,n),top:lerp(from.top,to.top,taper),bottom:lerp(from.bottom,to.bottom,taper)}
+    }else{
+        RectI{left:lerp(from.left,to.left,taper),right:lerp(from.right,to.right,taper),top:cut(y0,y1,i,n),bottom:cut(y0,y1,i+1,n)}
+    }
+}
+fn strip_source(w:i32,h:i32,side:Side,i:usize,n:usize)->RECT{
+    if side.is_vertical(){RECT{left:cut(0,w,i,n),right:cut(0,w,i+1,n),top:0,bottom:h}}
+    else{RECT{left:0,right:w,top:cut(0,h,i,n),bottom:cut(0,h,i+1,n)}}
+}
+fn local(r:RectI,frame:RectI)->RECT{
+    RECT{left:r.left-frame.left,top:r.top-frame.top,right:r.right-frame.left,bottom:r.bottom-frame.top}
+}
+
+struct Thumb(isize);
+impl Drop for Thumb { fn drop(&mut self){unsafe{let _=DwmUnregisterThumbnail(self.0);}} }
+
+struct Overlay {
+    hwnd:HWND,
+    target:Option<DesktopWindowTarget>,
+    thumbs:Vec<Thumb>,
+    frame:RectI,
+    source_size:(i32,i32),
+}
+impl Overlay {
+    fn open(dev:&RenderDevice,source:HWND,frame:RectI,side:Side,effect:WindowEffect)->Option<Self>{
+        register();
+        let instance=unsafe{GetModuleHandleW(None)}.ok()?;
+        let ex=WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_NOREDIRECTIONBITMAP;
+        let hwnd=unsafe{
+            CreateWindowExW(ex,CLASS,w!(""),WS_POPUP,frame.left,frame.top,frame.width(),frame.height(),None,None,Some(instance.into()),None)
+        }.ok()?;
+        let mut o=Self{hwnd,target:None,thumbs:Vec::new(),frame,source_size:(0,0)};
+        // A transparent composition target beneath DWM's pictures, as in the
+        // regular window-preview renderer. No glass or opaque backdrop.
+        let interop:ICompositorDesktopInterop=dev.compositor.cast().ok()?;
+        let target=unsafe{interop.CreateDesktopWindowTarget(hwnd,false)}.ok()?;
+        let root=dev.compositor.CreateContainerVisual().ok()?;
+        root.SetRelativeSizeAdjustment(Vector2{x:1.0,y:1.0}).ok()?;
+        target.SetRoot(&root).ok()?;
+        o.target=Some(target);
+        let first=Thumb(unsafe{DwmRegisterThumbnail(hwnd,source)}.ok()?);
+        let size=unsafe{DwmQueryThumbnailSourceSize(first.0)}.ok()?;
+        if size.cx<1 || size.cy<1 {return None;}
+        o.source_size=(size.cx,size.cy);
+        o.thumbs.push(first);
+        let span=if side.is_vertical(){size.cx}else{size.cy};
+        let n=if effect==WindowEffect::Genie {STRIPS.min(span as usize)} else {1};
+        // If the compositor doesn't allow multiple cropped pictures, leave
+        // the source window alone. The caller does the native action.
+        for _ in 1..n {
+            o.thumbs.push(Thumb(unsafe{DwmRegisterThumbnail(hwnd,source)}.ok()?));
+        }
+        Some(o)
+    }
+    fn frame(&self,from:RectI,to:RectI,side:Side,effect:WindowEffect,t:f32)->bool{
+        let n=self.thumbs.len();
+        let opacity=match effect {
+            WindowEffect::FadeScale=>(255.0*(1.0-ease(t))).round() as u8,
+            _=> (255.0*(1.0-0.65*ease(((t-0.82)/0.18).clamp(0.0,1.0)))).round() as u8,
+        };
+        for (i,thumb) in self.thumbs.iter().enumerate(){
+            let r=strip_destination(from,to,side,effect,i,n,t);
+            let visible=r.width()>0 && r.height()>0 && opacity>0;
+            let p=DWM_THUMBNAIL_PROPERTIES{
+                dwFlags:if visible {DWM_TNP_RECTDESTINATION|DWM_TNP_RECTSOURCE|DWM_TNP_OPACITY|DWM_TNP_VISIBLE|DWM_TNP_SOURCECLIENTAREAONLY}else{DWM_TNP_VISIBLE},
+                rcDestination:local(r,self.frame),
+                rcSource:strip_source(self.source_size.0,self.source_size.1,side,i,n),
+                opacity,
+                fVisible:BOOL(if visible{1}else{0}),
+                fSourceClientAreaOnly:BOOL(0),
+            };
+            if unsafe{DwmUpdateThumbnailProperties(thumb.0,&p)}.is_err(){return false;}
+        }
+        true
+    }
+    fn show(&self)->bool{
+        unsafe{
+            SetWindowPos(self.hwnd,Some(HWND_TOPMOST),self.frame.left,self.frame.top,self.frame.width(),self.frame.height(),SWP_SHOWWINDOW|SWP_NOACTIVATE).is_ok()
+            && SetTimer(Some(self.hwnd),TIMER,FRAME_MS,None)!=0
+        }
+    }
+}
+impl Drop for Overlay {
+    fn drop(&mut self){
+        self.thumbs.clear();
+        self.target.take();
+        unsafe{let _=KillTimer(Some(self.hwnd),TIMER);let _=DestroyWindow(self.hwnd);}
+    }
+}
+
+struct Motion {
+    overlay:Overlay,
+    h:isize,
+    pid:u32,
+    from:RectI,
+    to:RectI,
+    side:Side,
+    effect:WindowEffect,
+    restoring:bool,
+    start:u64,
+    duration:u64,
+}
+
+impl Motion {
+    fn valid(&self)->bool {process(HWND(self.h as *mut _))==self.pid}
+    fn tick(&self)->bool{
+        if !self.valid(){return false;}
+        // If Windows or the app changed the state in the meantime, do not
+        // force a stale transition over the user.
+        if !unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){return false;}
+        let p=(now().saturating_sub(self.start) as f32/self.duration as f32).clamp(0.0,1.0);
+        if p>=1.0{return false;}
+        let ok=self.overlay.frame(self.from,self.to,self.side,self.effect,if self.restoring{1.0-p}else{p});
+        if !ok{crate::log::debug("window effect: DWM frame failed; finishing with native action");}
+        ok
+    }
+    fn finish(self){
+        if self.restoring && self.valid() && unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){
+            winwatch::activate(self.h);
+        }
+        // Overlay dropped even if the real window disappeared.
+    }
+}
+
+/// Finish a pending dock click before a fresh one or a settings change.
+pub fn finish(){
+    let old=ACTIVE.with(|a|a.try_borrow_mut().ok().and_then(|mut a|a.take()));
+    if let Some(m)=old{m.finish();}
+}
+/// A window brought forward by the user outside the dock no longer has a
+/// reliable saved minimisation rectangle.
+pub fn forget_restored(h:isize){
+    if !unsafe{IsIconic(HWND(h as *mut _))}.as_bool(){
+        LOCATIONS.with(|c|c.borrow_mut().retain(|r|r.hwnd!=h));
+    }
+}
+/// Shutdown or monitor topology changed: don't activate a window after exit.
+pub fn cancel(){
+    let old=ACTIVE.with(|a|a.try_borrow_mut().ok().and_then(|mut a|a.take()));
+    drop(old);
+    LOCATIONS.with(|c|c.borrow_mut().clear());
+}
+
+fn register(){
+    static ONCE:Once=Once::new();
+    ONCE.call_once(||unsafe{
+        let Ok(instance)=GetModuleHandleW(None)else{return;};
+        let wc=WNDCLASSEXW{cbSize:size_of::<WNDCLASSEXW>() as u32,lpfnWndProc:Some(wndproc),hInstance:instance.into(),lpszClassName:CLASS,..Default::default()};
+        RegisterClassExW(&wc);
+    });
+}
+unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESULT{
+    match msg {
+        WM_NCHITTEST=>return LRESULT(-1), // HTTRANSPARENT
+        WM_MOUSEACTIVATE=>return LRESULT(MA_NOACTIVATE as isize),
+        WM_TIMER if wp.0==TIMER=>{
+            let old=ACTIVE.with(|a|{
+                let Ok(mut a)=a.try_borrow_mut()else{return None;};
+                if a.as_ref().is_some_and(|m|m.overlay.hwnd==hwnd && !m.tick()){a.take()}else{None}
+            });
+            if let Some(m)=old{m.finish();}
+            return LRESULT(0);
+        }
+        _=>{}
+    }
+    unsafe{DefWindowProcW(hwnd,msg,wp,lp)}
+}
+
+/// Only called for explicit task-icon clicks, never for shell events.
+/// Restore requires a location from a successful same-monitor minimise.
+pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,restoring:bool)->bool{
+    finish();
+    if !cfg.window_animations || cfg.window_effect==WindowEffect::Default ||
+        (restoring && !cfg.window_animate_restore) || !crate::ui::hover::animations_on(){return false;}
+    let hwnd=HWND(h as *mut _);
+    let pid=process(hwnd);
+    if pid==0 || unsafe{IsIconic(hwnd)}.as_bool()!=restoring || !unsafe{IsWindowVisible(hwnd)}.as_bool(){return false;}
+    if !inside(anchor,monitor){return false;}
+    let from=if restoring{
+        LOCATIONS.with(|c|c.borrow().iter().rev().find(|r|r.hwnd==h && r.pid==pid).map(|r|r.rect))
+    }else{bounds(hwnd)};
+    let Some(from)=from else{
+        crate::log::debug("window effect: no remembered restore bounds; using Windows");
+        return false;
+    };
+    // Do not create a multi-monitor covering overlay; on a window spanning
+    // screens (or a button on another monitor) keep Windows' native effect.
+    if !inside(from,monitor){
+        crate::log::debug("window effect: target outside the dock monitor; using Windows");
+        return false;
+    }
+    let from=intersect(from,monitor);
+    let to=target_icon(anchor);
+    let frame=from.union(&to);
+    let Some(overlay)=Overlay::open(dev,hwnd,frame,side,cfg.window_effect)else{
+        crate::log::debug("window effect: thumbnail setup failed; using Windows");
+        return false;
+    };
+    if !overlay.frame(from,to,side,cfg.window_effect,if restoring{1.0}else{0.0}) || !overlay.show(){
+        crate::log::debug("window effect: initial frame failed; using Windows");
+        return false;
+    }
+    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:now(),duration:cfg.window_animation_ms.clamp(150,800) as u64};
+    ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
+    if !restoring{
+        LOCATIONS.with(|c|{
+            let mut c=c.borrow_mut();
+            c.retain(|r|r.hwnd!=h);
+            c.push_back(Location{hwnd:h,pid,rect:from});
+            while c.len()>REMEMBERED{c.pop_front();}
+        });
+        winwatch::minimize(h);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn strips_start_and_end_at_exact_rectangles_on_all_edges(){
+        let from=RectI{left:-800,top:40,right:-100,bottom:540};
+        let to=RectI{left:-420,top:700,right:-380,bottom:740};
+        for side in [Side::Bottom,Side::Top,Side::Left,Side::Right]{
+            for (p,expected) in [(0.0,from),(1.0,to)]{
+                let all=(0..STRIPS).map(|i|strip_destination(from,to,side,WindowEffect::Genie,i,STRIPS,p)).reduce(|a,b|a.union(&b)).unwrap();
+                assert_eq!(all,expected);
+            }
+        }
+    }
+    #[test]
+    fn strips_are_contiguous_and_near_dock_tapers_earlier(){
+        let from=RectI{left:100,top:50,right:900,bottom:600};
+        let to=RectI{left:480,top:820,right:520,bottom:860};
+        let rows:Vec<_>=(0..STRIPS).map(|i|strip_destination(from,to,Side::Bottom,WindowEffect::Genie,i,STRIPS,0.5)).collect();
+        assert!(rows.windows(2).all(|pair|pair[0].bottom==pair[1].top));
+        assert!(rows[0].width()>rows[STRIPS-1].width());
+    }
+    #[test]
+    fn scale_uses_the_whole_rectangle_and_no_stagger(){
+        let a=RectI{left:0,top:0,right:100,bottom:100};
+        let b=RectI{left:40,top:200,right:60,bottom:220};
+        let r=strip_destination(a,b,Side::Bottom,WindowEffect::Scale,0,1,0.5);
+        assert_eq!(r,RectI{left:20,top:100,right:80,bottom:160});
+    }
+}

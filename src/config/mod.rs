@@ -796,6 +796,16 @@ impl IndicatorColor {
     } }
 }
 
+/// Opt-in dock-click transition. Default keeps Windows' own animations.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum WindowEffect { Default, #[default] Genie, Scale, FadeScale }
+impl WindowEffect {
+    pub fn name(self)->&'static str{
+        match self {Self::Default=>"default",Self::Genie=>"genie",Self::Scale=>"scale",Self::FadeScale=>"fade_scale"}
+    }
+}
+
 /// Preferences exclusive to the hxru custom edition.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -836,11 +846,15 @@ pub struct CustomCfg {
     pub indicator_custom_color: Rgba,
     pub indicator_size: u32,
     pub indicator_duration: f32,
+    pub window_animations: bool,
+    pub window_effect: WindowEffect,
+    pub window_animation_ms: u32,
+    pub window_animate_restore: bool,
 }
 
 impl Default for CustomCfg {
     fn default() -> Self {
-        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, music_only: true, lyrics_only_width: true, lyrics_max_width: 350, lyrics_adaptive_width: true, lyrics_animation: LyricAnimation::Fade, music_content_spacing: 15, notification_indicator: true, indicator_style: IndicatorStyle::Dot, indicator_animation: IndicatorAnimation::Breathing, indicator_color: IndicatorColor::Accent, indicator_custom_color: Rgba(174,156,255,255), indicator_size: 6, indicator_duration: 3.0 }
+        Self { dock_transparent: false, dock_background: true, dock_background_mode: None, dock_lightweight_maximized: true, icon_background: true, brightness_secondary: false, notify_upstream_updates: true, dock_opacity: 100, dock_border: true, magnification: false, magnification_scale: 170, magnification_range: 2, magnification_ms: 200, magnification_spring_ms: 85, magnification_displace: true, magnification_stable: true, dock_icon_spacing: 0, smart_pill: false, smart_collapse_ms: 0, smart_restore_ms: 200, jump_lists: false, live_lyrics: false, music_only: true, lyrics_only_width: true, lyrics_max_width: 350, lyrics_adaptive_width: true, lyrics_animation: LyricAnimation::Fade, music_content_spacing: 15, notification_indicator: true, indicator_style: IndicatorStyle::Dot, indicator_animation: IndicatorAnimation::Breathing, indicator_color: IndicatorColor::Accent, indicator_custom_color: Rgba(174,156,255,255), indicator_size: 6, indicator_duration: 3.0, window_animations: false, window_effect: WindowEffect::Genie, window_animation_ms: 350, window_animate_restore: true }
     }
 }
 

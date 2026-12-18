@@ -41,6 +41,7 @@ mod traybar;
 mod tuck;
 pub mod watchdog;
 pub mod winwatch;
+mod window_fx;
 pub mod workarea;
 
 use std::cell::{Cell, RefCell};
@@ -371,6 +372,7 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
     {
         let pins_changed = h.cfg.pinned != cfg.taskbar.pinned;
         h.cfg = cfg.taskbar.clone();
+        if h.custom.window_animations!=cfg.custom.window_animations || h.custom.window_effect!=cfg.custom.window_effect {window_fx::finish();}
         h.custom = cfg.custom.clone();
         PACE.with(|p| p.set(h.cfg.speed.pace()));
         h.bars.iter_mut().for_each(|b| b.visual.set_pace(h.cfg.speed.pace()));
@@ -413,11 +415,14 @@ pub fn on_foreground() {
 
 /// Monitors were added, removed, moved or rescaled.
 pub fn on_displays_changed() {
+    window_fx::finish();
+    window_fx::cancel();
     run(Deferred::Displays);
 }
 
 /// Takes the bars down and gives Windows' taskbar back.
 pub fn shutdown() {
+    window_fx::cancel();
     run(Deferred::Shutdown);
 }
 
@@ -428,6 +433,7 @@ pub fn enabled() -> bool {
 
 /// Tells the dock whether the island is paused (App on the UI thread).
 pub fn set_paused(paused: bool) {
+    if paused {window_fx::finish();}
     PAUSED.with(|p| p.set(paused));
 }
 
@@ -893,6 +899,7 @@ impl Host {
         // Also called as the front window moves: the rest is only for a new one.
         let front = winwatch::foreground();
         if front != self.front {
+            if let Some(h)=front{window_fx::forget_restored(h);}
             self.front = front;
             self.bars.iter().for_each(Bar::raise_strip);
             self.recheck_tray_settings();
@@ -1403,6 +1410,7 @@ impl Drop for Host {
     /// Takes the bars down; in Real mode gives Windows' bar back, then
     /// ends the watchdog.
     fn drop(&mut self) {
+        window_fx::cancel();
         self.number_keys = None;
         // Apps' icons go back to Windows' bar alone before it returns.
         self.tray = None;
