@@ -103,6 +103,7 @@ const SCROLL_EASE: f32 = 0.3;
 /// Below this much of a notch (of 120) left, the rest goes at once.
 const SCROLL_REST: f32 = 6.0;
 const LYRIC_TRANSITION_MS: u64 = 180;
+const LYRIC_RESIZE_MS: u64 = 240;
 const AREA_AGAIN_MS: u32 = 400;
 /// Room between a bar along the top and the island below it (DIP): more
 /// than a dock grows under the pointer.
@@ -161,6 +162,10 @@ pub struct App {
     lyric_measure: std::cell::RefCell<Option<(String,f32)>>,
     lyric_line: Option<String>,
     lyric_changed_at: u64,
+    lyric_resize: Option<LyricResize>,
+    lyric_timer_ms: u32,
+    notification_layout: std::cell::RefCell<Option<(PopupKind, f32, popup::NotificationLayout)>>,
+    shown_popup: Option<PopupKind>,
     indicator_since: Option<u64>,
     indicator_timer: bool,
     /// Where the window currently is (physical px).
@@ -245,9 +250,15 @@ pub struct App {
     mutex: HANDLE,
 }
 
-fn lyric_width_step(current:i32,target:i32)->i32{
-    let diff=target-current;
-    if diff.abs()<=3{target}else{current+(diff as f32*0.36).round()as i32}
+#[derive(Clone,Copy)]
+struct LyricResize { from:i32, to:i32, started:u64 }
+impl LyricResize {
+    fn width(self, now:u64)->i32 {
+        let t=(now.saturating_sub(self.started) as f32/LYRIC_RESIZE_MS as f32).clamp(0.0,1.0);
+        // Time-based ease-in-out, independent of how many events arrive.
+        let ease=t*t*(3.0-2.0*t);
+        (self.from as f32+(self.to-self.from) as f32*ease).round() as i32
+    }
 }
 fn lyric_marquee_offset(travel:f32,age:u64)->f32{
     ((age.saturating_sub(350))as f32*0.045).min(travel.max(0.0))
@@ -256,12 +267,16 @@ fn lyric_marquee_offset(travel:f32,age:u64)->f32{
 #[test]
 fn adaptive_lyric_width_converges_without_overshoot(){
     for (start,target) in [(240,780),(780,240),(300,301)]{
-        let mut w=start;
-        for _ in 0..40{
-            w=lyric_width_step(w,target);
+        let motion=LyricResize{from:start,to:target,started:1000};
+        let mut prev=start;
+        for t in 0..=LYRIC_RESIZE_MS {
+            let w=motion.width(1000+t);
             assert!((start.min(target)..=start.max(target)).contains(&w));
+            assert!(if target>=start {w>=prev} else {w<=prev});
+            prev=w;
         }
-        assert_eq!(w,target);
+        assert_eq!(motion.width(1000+LYRIC_RESIZE_MS),target);
+        assert_eq!(motion.width(1000+LYRIC_RESIZE_MS+100),target);
     }
     assert_eq!(lyric_marquee_offset(100.0,349),0.0);
     assert!(lyric_marquee_offset(100.0,1000)>0.0);
@@ -313,7 +328,7 @@ impl IndicatorLook {
         let alpha = match c.indicator_animation {
             config::IndicatorAnimation::Static => 1.0,
             config::IndicatorAnimation::Fade => { let x = t.clamp(0.0,1.0); x*x*(3.0-2.0*x) },
-            config::IndicatorAnimation::Breathing => 0.25 + 0.75 * (0.5 - 0.5*(t.fract()*std::f32::consts::TAU).cos()),
+            config::IndicatorAnimation::Breathing => 0.4 + 0.6 * (0.5 + 0.5*(t.fract()*std::f32::consts::TAU).cos()),
         };
         Self { style, color: c.indicator_color.resolve(accent, c.indicator_custom_color), size: c.indicator_size.clamp(3,12) as f32, alpha }
     }
@@ -502,6 +517,10 @@ impl App {
             lyric_measure: std::cell::RefCell::new(None),
             lyric_line: None,
             lyric_changed_at: 0,
+            lyric_resize: None,
+            lyric_timer_ms: 0,
+            notification_layout: std::cell::RefCell::new(None),
+            shown_popup: None,
             indicator_since: None,
             indicator_timer: false,
             window_rect: RectI::default(),
@@ -911,6 +930,7 @@ impl App {
             overlay::set_click_through(self.hwnd(), !clickable);
         }
         let Some(size) = showing else {
+            self.shown_popup=None;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
             }
@@ -924,6 +944,9 @@ impl App {
             return;
         };
         let target = self.popup_target(size, current.as_ref());
+        let new_notice=matches!(current.as_ref(),Some(PopupKind::Notification{..}))
+            && self.shown_popup.as_ref()!=current.as_ref();
+        self.shown_popup=current.clone();
         if self.size != size || self.target_rect != target {
             let _ = self.visual.set_content_opacity(0.0);
             let _ = self.visual.set_bars(None);
@@ -943,7 +966,13 @@ impl App {
                 let _ = self.visual.set_content_opacity(1.0);
             }
         } else {
+            // A new notification of the same dimensions still gets a brief
+            // content fade, but an event for the same popup never restarts it.
+            if new_notice { let _=self.visual.set_content_opacity(0.0); }
             self.redraw();
+            if new_notice && self.visual.fade_content(1.0, 130, 0).is_err() {
+                let _=self.visual.set_content_opacity(1.0);
+            }
         }
         self.update_bars();
         if let Some(deadline) = self.popups.deadline() {
@@ -963,6 +992,7 @@ impl App {
     /// starts moving. A slow, interrupted or non-animated spring must never
     /// leave a visible pill with its content faded out.
     fn restore_closed(&mut self, animate: bool) {
+        self.shown_popup=None;
         // Restoring from the clipped Smart Pill line must settle the geometry
         // synchronously; an interrupted spring can leave the pill invisible.
         // Settle Smart Pill's closed geometry and input region together.
@@ -1127,10 +1157,26 @@ impl App {
         let desired=self.popup_target(SizeClass::Collapsed,None);
         let old=self.target_rect;
         let diff=desired.width()-old.width();
-        if diff==0{if desired!=old{self.restore_closed(false);}return;}
-        let width=lyric_width_step(old.width(),desired.width());
-        let center=desired.left+desired.width()/2;
-        let target=RectI{left:center-width/2,right:center-width/2+width,..desired};
+        if diff==0 {
+            self.lyric_resize=None;
+            if desired!=old {self.restore_closed(false);}
+            return;
+        }
+        let now=Self::now_ms();
+        if self.lyric_resize.is_none_or(|m|m.to!=desired.width()) {
+            self.lyric_resize=Some(LyricResize{from:old.width(),to:desired.width(),started:now});
+        }
+        let motion=self.lyric_resize.unwrap();
+        let width=motion.width(now);
+        if width==motion.to {self.lyric_resize=None;}
+        if width==old.width() {
+            if self.compact_lyric(now)!=self.lyric_line {self.redraw();}
+            self.update_lyric_timer();
+            return;
+        }
+        let area=self.island_area();
+        let left=area.left+(area.width()-width).div_euclid(2);
+        let target=RectI{left,right:left+width,..desired};
         let s=self.monitor.scale;
         let (radius,hang,shoulder)=shape_of(&self.cfg.current.island,self.size,s);
         let frame=self.island_frame(self.island_area());
@@ -1156,15 +1202,35 @@ impl App {
         matches!(kind, Some(PopupKind::Volume { .. })) && self.panels.iter().any(|p| p.live().is_some())
     }
 
+    fn notification_layout(&self, kind:&PopupKind)->Option<popup::NotificationLayout> {
+        let PopupKind::Notification{app,title,body,..}=kind else {return None;};
+        let cfg=&self.cfg.current.island;
+        let sh=2.0*crate::layout::shoulder_dip(cfg,SizeClass::Popup);
+        let max=(island_size_dip(cfg,SizeClass::Popup).0-sh)
+            .min(self.monitor.rect.width() as f32/self.monitor.scale-sh-16.0).max(100.0);
+        let mut cache=self.notification_layout.borrow_mut();
+        if let Some((old,w,layout))=cache.as_ref() {
+            if old==kind && *w==max { return Some(layout.clone()); }
+        }
+        let layout=popup::notification_layout(app,title,body,max,|text,size,weight|
+            crate::ui::painter::measure_text_width(&self.dev.dwrite,text,size,weight)
+                .unwrap_or_else(||text.chars().count() as f32*size*0.6));
+        *cache=Some((kind.clone(),max,layout.clone()));
+        Some(layout)
+    }
+
     fn popup_target(&self, size: SizeClass, kind: Option<&PopupKind>) -> RectI {
         let effective = if size == SizeClass::Idle { self.cfg.current.island.clone() } else { self.lyric_island() };
         let mut target = island_rect(self.island_area(), self.monitor.scale, &effective, size);
         if size == SizeClass::Popup {
             if let Some(PopupKind::SmartReminder {actions,..})=kind {target.bottom=target.top+(crate::reminders::popup_height(*actions)*self.monitor.scale).round() as i32;}
-            if let Some(PopupKind::Notification {body,..})=kind {
-                if !body.trim().is_empty() {
-                    target.bottom=target.top+(popup::notification_height(body)*self.monitor.scale).round() as i32;
-                }
+            if let Some(layout)=kind.and_then(|k|self.notification_layout(k)) {
+                let sh=2.0*crate::layout::shoulder_dip(&effective,SizeClass::Popup);
+                let w=((layout.width+sh)*self.monitor.scale).round() as i32;
+                let area=self.island_area();
+                target.left=area.left+(area.width()-w).div_euclid(2);
+                target.right=target.left+w;
+                target.bottom=target.top+(layout.height*self.monitor.scale).round() as i32;
             }
         }
         if size == SizeClass::Level && self.music_volume(kind) {
@@ -1183,6 +1249,7 @@ impl App {
     /// the island springs to its new size and place inside it. The window
     /// moves only for another monitor or island settings.
     pub fn place(&mut self, size: SizeClass, animate: bool) -> Result<()> {
+        self.lyric_resize=None;
         self.clear_smart_region();
         let effective = self.lyric_island();
         let island = &effective;
@@ -1273,6 +1340,7 @@ impl App {
         let marker = self.tab_slide.frame(Self::now_ms());
         let order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
         let popup_kind = self.popups.current(Self::now_ms()).cloned();
+        let notice_layout=popup_kind.as_ref().and_then(|k|self.notification_layout(k));
         let live = self.panels.iter().find_map(|p| p.live());
         let glow = slim_glow(live.as_ref().map(|l| l.color), self.cfg.current.music.tint);
         // Without a picture there is no colour of its own to take.
@@ -1343,6 +1411,8 @@ impl App {
                             popup::draw(p, RectF { x, y: 0.0, w: right - x, h: full.h }, k);
                         } else if let PopupKind::SmartReminder { id, title, detail, actions, type_icon, .. } = k {
                             crate::reminders::draw_popup(p, full, *id, title, detail, *actions, *type_icon, &mut hits);
+                        } else if let Some(layout)=&notice_layout {
+                            popup::draw_notification(p,full,k,layout);
                         } else {
                             popup::draw(p, full, k);
                         }
@@ -1513,7 +1583,7 @@ impl App {
     }
 
     /// Runs the redraw timer only while the open panel needs it, at its rate.
-    fn update_tick(&self) {
+    fn update_tick(&mut self) {
         self.update_lyric_timer();
         let want = if self.size == SizeClass::Expanded {
             let panel = self.panels[self.active].tick_ms();
@@ -1534,12 +1604,16 @@ impl App {
         }
     }
 
-    fn update_lyric_timer(&self) {
+    fn update_lyric_timer(&mut self) {
         let active = !self.paused && self.presence != Presence::Hidden
             && self.size == SizeClass::Collapsed && self.cfg.current.custom.live_lyrics
             && self.panels.iter().any(|p| p.compact_lyric_width().is_some());
+        if !active || !self.adaptive_lyrics() {self.lyric_resize=None;}
+        let want=if !active {0} else if self.lyric_resize.is_some() {16} else {33};
+        if want==self.lyric_timer_ms {return;}
+        self.lyric_timer_ms=want;
         unsafe {
-            if active { SetTimer(Some(self.hwnd()), TIMER_LYRICS, 33, None); }
+            if want>0 { SetTimer(Some(self.hwnd()), TIMER_LYRICS, want, None); }
             else { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
         }
     }
@@ -1547,13 +1621,15 @@ impl App {
     fn on_lyric_tick(&mut self) {
         if self.paused || self.presence == Presence::Hidden || self.size != SizeClass::Collapsed || !self.cfg.current.custom.live_lyrics
             || !self.panels.iter().any(|p| p.compact_lyric_width().is_some()) {
-            unsafe { let _ = KillTimer(Some(self.hwnd()), TIMER_LYRICS); }
+            self.lyric_resize=None;
+            self.update_lyric_timer();
             return;
         }
         let now = Self::now_ms();
         let changing = self.cfg.current.custom.lyrics_animation != config::LyricAnimation::None
             && self.lyric_line.is_some() && now.saturating_sub(self.lyric_changed_at) <= LYRIC_TRANSITION_MS + 50;
         if self.rest_changed(){self.refresh_rest();return;}
+        if self.lyric_resize.take().is_some() { self.update_lyric_timer(); }
         let scrolling=self.adaptive_lyrics() && self.lyric_line.is_some() && self.lyrics_width().is_some_and(|w|{
             let travel=(w-self.lyrics_limit()).max(0.0);
             travel>0.0 && now.saturating_sub(self.lyric_changed_at)<=350+(travel/0.045).ceil()as u64+100

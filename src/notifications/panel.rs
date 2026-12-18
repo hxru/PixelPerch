@@ -1,7 +1,7 @@
 //! The Notifications tab: what Windows' notification centre holds, grouped
 //! by app. Click opens the app, × dismisses (in Windows too).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::windows_settings::{self, Allowed};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -64,7 +64,8 @@ pub fn new_popups<'a>(known: &HashSet<u32>, items: &'a [NotifItem], muted: &[Str
     if !primed {
         return Vec::new();
     }
-    items.iter().filter(|i| !known.contains(&i.id) && !is_muted(&i.app, muted) && banner(i)).collect()
+    let mut seen = known.clone();
+    items.iter().filter(|i| seen.insert(i.id) && !is_muted(&i.app, muted) && banner(i)).collect()
 }
 
 /// The badge on the closed island counts at most this many (#73).
@@ -120,6 +121,8 @@ pub struct NotifPanel {
     access: Access,
     listener: Option<Listener>,
     primed: bool,
+    /// Recently seen Windows notification identity and original creation time.
+    recent: VecDeque<(u32,i64)>,
     /// New notifications since the tab was last open.
     unread: usize,
     is_open: bool,
@@ -143,6 +146,7 @@ impl NotifPanel {
             access: if identity { Access::Waiting } else { Access::NoIdentity },
             listener: identity.then(|| Listener::start(ctx_tx.clone())),
             primed: false,
+            recent: VecDeque::new(),
             unread: 0,
             is_open: false,
             scroll: 0.0,
@@ -163,6 +167,7 @@ impl NotifPanel {
         let items = &kept[..];
         let known: HashSet<u32> = self.store.items.iter().map(|i| i.id).collect();
         let mut fresh = new_popups(&known, items, &ctx.cfg.notifications.muted_apps, self.primed, &|i| banners.contains(&i.id));
+        fresh.retain(|i| !self.recent.contains(&(i.id,i.at_ms)));
         if ctx.cfg.popups.notifications {
             fresh.sort_by_key(|i| i.at_ms);
             self.popups.extend(fresh.iter().map(|i| PopupKind::Notification {
@@ -171,6 +176,15 @@ impl NotifPanel {
             }));
         }
         self.unread = unread_after(self.unread, fresh.len(), self.is_open);
+        // Remember IDs even if Windows briefly drops them from its snapshot.
+        // Distinct messages (including identical text) remain distinct.
+        for i in items {
+            let key=(i.id,i.at_ms);
+            if !self.recent.contains(&key) {
+                self.recent.push_back(key);
+                if self.recent.len()>256 { self.recent.pop_front(); }
+            }
+        }
         let ids: HashSet<u32> = items.iter().map(|i| i.id).collect();
         self.store.sync(&ids);
         for i in items {
@@ -494,6 +508,13 @@ mod tests {
         assert_eq!(unread_badge(3).as_deref(), Some("3"));
         assert_eq!(unread_badge(9).as_deref(), Some("9"));
         assert_eq!(unread_badge(12).as_deref(), Some("9+"));
+    }
+
+    #[test]
+    fn duplicate_ids_in_one_snapshot_are_not_replayed() {
+        let items=[n(1,"Chat"),n(1,"Chat"),n(2,"Chat")];
+        let fresh=new_popups(&HashSet::new(),&items,&[],true,&|_|true);
+        assert_eq!(fresh.iter().map(|i|i.id).collect::<Vec<_>>(),[1,2]);
     }
 
     #[test]

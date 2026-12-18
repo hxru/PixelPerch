@@ -230,50 +230,123 @@ fn discord_preview<'a>(app: &'a str, title: &'a str, body: &'a str) -> (String, 
     if !app.to_ascii_lowercase().contains("discord") {
         return (app.to_owned(),title,body);
     }
+    let is_context=|v:&str| [" • #"," · #"," / #"," > #"," | #"," — #"].iter().any(|sep|v.contains(*sep));
     // A separate server/channel line is unambiguous only with an explicit separator.
     if let Some((context,rest))=body.split_once('\n') {
-        if context.contains(" • #") || context.contains(" / #") || context.contains(" > #") {
+        if is_context(context) {
             return (context.trim().to_owned(),title,rest);
         }
     }
     // Discord sometimes includes context after the sender in its title.
     if let Some((sender,context))=title.split_once(" — ") {
-        if context.contains(" • #") || context.contains(" / #") || context.contains(" > #") {
+        if is_context(context) {
             return (context.trim().to_owned(),sender.trim(),body);
         }
     }
     (app.to_owned(),title,body)
 }
 
-pub fn notification_lines(body: &str) -> Vec<String> {
+/// Shared geometry for the notification popup and its text. All dimensions
+/// are DIPs inside the shoulders; the app adds them once when placing it.
+#[derive(Clone,Debug)]
+pub struct NotificationLayout {
+    pub width:f32,
+    pub height:f32,
+    context:String,
+    title:String,
+    lines:Vec<String>,
+}
+const NOTICE_TEXT_LEFT:f32=56.0;
+const NOTICE_RIGHT:f32=14.0;
+const NOTICE_GAP:f32=4.0;
+const NOTICE_MIN:f32=220.0;
+
+fn notice_lines(body:&str, max:f32, measure:&mut impl FnMut(&str,f32,u16)->f32)->Vec<String>{
     let mut lines=Vec::new();
     let mut line=String::new();
     let mut truncated=false;
-    for word in body.split_whitespace() {
-        if !line.is_empty() && line.chars().count()+1+word.chars().count()>40 {
+    // Bound even pathological toasts from a third-party app.
+    let clipped:String=body.chars().take(600).collect();
+    'words: for word in clipped.split_whitespace() {
+        let candidate=if line.is_empty(){word.to_owned()}else{format!("{line} {word}")};
+        if measure(&candidate,13.0,400)<=max {
+            line=candidate;
+            continue;
+        }
+        if !line.is_empty() {
             lines.push(std::mem::take(&mut line));
+            if lines.len()==3 {truncated=true; break;}
         }
-        if lines.len()>=3 { truncated=true; break; }
-        if !line.is_empty() { line.push(' '); }
+        if measure(word,13.0,400)<=max {
+            line=word.to_owned();
+            continue;
+        }
+        // A long URL or word still wraps, even without spaces.
         for ch in word.chars() {
-            if line.chars().count()>=40 {
-                lines.push(std::mem::take(&mut line));
-                if lines.len()>=3 { truncated=true; break; }
-            }
             line.push(ch);
+            if measure(&line,13.0,400)>max && line.chars().count()>1 {
+                line.pop();
+                lines.push(std::mem::take(&mut line));
+                if lines.len()==3 {truncated=true; break 'words;}
+                line.push(ch);
+            }
         }
-        if truncated { break; }
     }
-    if !line.is_empty() && lines.len()<3 { lines.push(line); }
-    if truncated { if let Some(last)=lines.last_mut() { last.push('…'); } }
+    if !line.is_empty() && lines.len()<3 {lines.push(line);}
+    truncated |= body.chars().count()>600;
+    if truncated {
+        if let Some(last)=lines.last_mut(){
+            while !last.is_empty() && measure(&format!("{last}…"),13.0,400)>max {last.pop();}
+            last.push('…');
+        }
+    }
     lines
 }
 
-pub fn notification_height(body: &str) -> f32 {
-    46.0+16.0*notification_lines(body).len().max(1) as f32
+pub fn notification_layout(app:&str,title:&str,body:&str,max_width:f32,mut measure:impl FnMut(&str,f32,u16)->f32)->NotificationLayout {
+    let (context,title,body)=discord_preview(app,title,body);
+    let context=context.trim().to_owned();
+    let title=title.trim().to_owned();
+    let max_text=(max_width-NOTICE_TEXT_LEFT-NOTICE_RIGHT-NOTICE_GAP).max(20.0);
+    let lines=notice_lines(body,max_text,&mut measure);
+    let mut text_width=measure(&context,11.0,500).max(measure(&title,13.0,600));
+    for line in &lines {text_width=text_width.max(measure(line,13.0,400));}
+    let width=(text_width.ceil()+NOTICE_TEXT_LEFT+NOTICE_RIGHT+NOTICE_GAP)
+        .max(NOTICE_MIN.min(max_width)).min(max_width);
+    let height=if lines.is_empty(){54.0}else{44.0+16.0*lines.len() as f32};
+    NotificationLayout {width,height,context,title,lines}
+}
+
+pub fn draw_notification(p:&mut Painter,r:RectF,k:&PopupKind,layout:&NotificationLayout) {
+    let PopupKind::Notification{aumid,..}=k else{return;};
+    let theme=p.theme.clone();
+    // Top-align the icon with the two header lines, not the body.
+    let tile=RectF{x:r.x+12.0,y:r.y+9.0,w:36.0,h:36.0};
+    if let Some(bmp)=crate::ui::app_icons::get(aumid) {
+        p.scaled_image(&bmp,RectF{x:tile.x+4.0,y:tile.y+4.0,w:28.0,h:28.0});
+    } else {
+        let accent=theme.accent;
+        p.round_rect(tile,10.0,Rgba(accent.0,accent.1,accent.2,0x2E));
+        p.icon('\u{EA8F}',tile,16.0,accent);
+    }
+    let x=r.x+NOTICE_TEXT_LEFT;
+    let w=(r.w-NOTICE_TEXT_LEFT-NOTICE_RIGHT).max(1.0);
+    let label=TextStyle{size:11.0,weight:500,color:theme.subtext,..Default::default()};
+    let sender=TextStyle{size:13.0,weight:600,color:theme.text,..Default::default()};
+    let message=TextStyle{size:13.0,color:theme.subtext,..Default::default()};
+    p.text(&layout.context,RectF{x,y:r.y+7.0,w,h:15.0},&label);
+    p.text(&layout.title,RectF{x,y:r.y+22.0,w,h:17.0},&sender);
+    for (i,line) in layout.lines.iter().enumerate(){
+        p.text(line,RectF{x,y:r.y+41.0+i as f32*16.0,w,h:16.0},&message);
+    }
 }
 
 pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
+    if let PopupKind::Notification{app,title,body,..}=k {
+        let layout=notification_layout(app,title,body,r.w,|text,size,weight|
+            p.text_width(text,&TextStyle{size,weight,..Default::default()}));
+        return draw_notification(p,r,k,&layout);
+    }
     let c = popup_content(k);
     if k.size() == SizeClass::Level {
         return draw_small(p, r, &c);
@@ -281,36 +354,11 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
     let theme = p.theme.clone();
     let accent = if matches!(k, PopupKind::Error(_)) { Rgba(0xFF, 0x6B, 0x6B, 0xFF) } else { theme.accent };
     let tile = RectF { x: r.x + 12.0, y: r.y + (r.h - 40.0) / 2.0, w: 40.0, h: 40.0 };
-    // A notification shows its app's own picture once it is ready (#24).
-    let app = match k {
-        PopupKind::Notification { aumid, .. } => crate::ui::app_icons::get(aumid),
-        _ => None,
-    };
-    match app {
-        Some(bmp) => p.scaled_image(&bmp, RectF { x: tile.x + 4.0, y: tile.y + 4.0, w: 32.0, h: 32.0 }),
-        None => {
-            p.round_rect(tile, 12.0, Rgba(accent.0, accent.1, accent.2, 0x2E));
-            p.icon(c.glyph, tile, 18.0, accent);
-        }
-    }
+    p.round_rect(tile, 12.0, Rgba(accent.0, accent.1, accent.2, 0x2E));
+    p.icon(c.glyph, tile, 18.0, accent);
 
     let text_x = tile.x + tile.w + 12.0;
     let text_w = r.x + r.w - 16.0 - text_x;
-    if let PopupKind::Notification { app, title, body, .. } = k {
-        if !body.trim().is_empty() {
-            let label=TextStyle { size: 11.0, weight: 500, color: theme.subtext, ..TextStyle::default() };
-            let sender=TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
-            let message=TextStyle { size: 13.0, color: theme.text, ..TextStyle::default() };
-            // Keep any server/channel context supplied by the original toast.
-            let (context,title,body)=discord_preview(app,title,body);
-            p.text(&context, RectF { x:text_x,y:r.y+6.0,w:text_w,h:15.0 }, &label);
-            p.text(title, RectF { x:text_x,y:r.y+21.0,w:text_w,h:17.0 }, &sender);
-            for (i,line) in notification_lines(body).iter().enumerate() {
-                p.text(line,RectF{x:text_x,y:r.y+39.0+i as f32*16.0,w:text_w,h:16.0},&message);
-            }
-            return;
-        }
-    }
     let title = TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
     let sub = TextStyle { size: 12.0, weight: 400, color: theme.subtext, ..TextStyle::default() };
     p.text(&c.title, RectF { x: text_x, y: r.y + 10.0, w: text_w, h: 20.0 }, &title);
@@ -330,10 +378,22 @@ mod tests {
 
     #[test]
     fn previews_are_compact_and_bounded() {
-        assert_eq!(notification_height("Hi"),62.0);
-        assert_eq!(notification_lines(&"word ".repeat(100)).len(),3);
-        assert!(notification_lines(&"x".repeat(300)).last().unwrap().ends_with('…'));
-        assert_eq!(notification_height(&"word ".repeat(100)),94.0);
+        let measure=|s:&str,_:f32,_:u16|s.chars().count() as f32*7.0;
+        let short=notification_layout("Chat","Sender","Hi",380.0,measure);
+        assert_eq!(short.height,60.0);
+        assert_eq!(short.width,220.0);
+        let long=notification_layout("Chat","Sender",&"word ".repeat(100),380.0,measure);
+        assert_eq!(long.lines.len(),3);
+        assert!(long.lines.last().unwrap().ends_with('…'));
+        assert_eq!(long.height,92.0);
+        assert!(long.width<=380.0);
+        let url=notification_layout("Chat","Sender",&"x".repeat(300),380.0,measure);
+        assert!(url.lines.last().unwrap().ends_with('…'));
+        let dc=notification_layout("Discord","Sender","Server • #general\nHi",380.0,measure);
+        assert_eq!(dc.context,"Server • #general");
+        assert_eq!(dc.lines,vec!["Hi".to_string()]);
+        assert_eq!(dc.height,short.height);
+        assert_eq!(notification_layout("Chat","Sender","",380.0,measure).height,54.0);
     }
 
     #[test]

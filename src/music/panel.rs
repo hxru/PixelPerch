@@ -277,11 +277,10 @@ fn lyric_position(pos:u64,delay:i32)->u64{
     let delay=delay.clamp(-30_000,30_000);
     if delay>=0{pos.saturating_sub(delay as u64)}else{pos.saturating_add((-delay) as u64)}
 }
-// Align the delay pill to the actual volume slider, not the wider controls row.
 fn volume_bar_x_bounds(ctl: RectF) -> (f32, f32) { (ctl.x + 32.0, ctl.x + ctl.w - 10.0) }
-fn offset_pill(ctl:RectF)->RectF{
-    let (left,right)=volume_bar_x_bounds(ctl);
-    RectF{x:(left+right-100.0)/2.0,y:ctl.y+84.0,w:100.0,h:20.0}
+/// Centre the delay above the lyrics, in the time row but below the seek hitbox.
+fn offset_pill(times:RectF)->RectF{
+    RectF{x:times.x+(times.w-100.0)/2.0,y:times.y+5.0,w:100.0,h:20.0}
 }
 fn offset_label(ms:i32)->String{
     if ms==0{"0.0s".into()}else{format!("{:+.1}s",ms as f32/1000.0)}
@@ -437,6 +436,7 @@ impl MusicPanel {
         self.offsets.iter().find(|(k,_)|k==key).map_or(0,|(_,v)|(*v).clamp(-30_000,30_000))
     }
     fn change_offset(&mut self,delta:i32)->bool{
+        if !self.lyrics_on { return false; }
         let Some(s)=&self.snap else{return false;};
         let key=(s.title.clone(),s.artist.clone());
         if !self.lines_for(&key).is_some_and(|l|!l.is_empty()){return false;}
@@ -446,9 +446,9 @@ impl MusicPanel {
         if let Err(e)=crate::kept::save(&offsets_path(),&self.offsets){log::debug(&format!("lyrics offset save failed: {e}"));}
         true
     }
-    fn draw_offset(&self,p:&mut Painter,ctl:RectF,key:&TrackKey,hits:&mut Vec<HitRegion>){
+    fn draw_offset(&self,p:&mut Painter,times:RectF,key:&TrackKey,hits:&mut Vec<HitRegion>){
         let theme=p.theme.clone();
-        let pill=offset_pill(ctl);
+        let pill=offset_pill(times);
         let c=theme.text;
         p.round_rect(pill,10.0,Rgba(c.0,c.1,c.2,0x19));
         let st=TextStyle{size:10.5,weight:600,color:theme.subtext,align:Align::Center,..Default::default()};
@@ -590,10 +590,10 @@ impl Panel for MusicPanel {
         let pos = steady_position(last, estimate_position(&s, now), s.playing);
         let lyric = self.lyric_pair(&s, pos);
         let note = lyric_note(self.lyrics_on, self.lines_for(&key));
-        let sync=self.lines_for(&key).is_some_and(|l|!l.is_empty());
-        let seek_gap=SEEK_GAP+if sync{6.0}else{0.0};
+        let sync=self.lyrics_on && self.lines_for(&key).is_some_and(|l|!l.is_empty());
+        let seek_gap=SEEK_GAP;
         self.shown_pos = Some((key.clone(), pos));
-        let block = ART + seek_gap + 26.0 + if lyric.is_some() || note.is_some() { LYRIC_H } else { 0.0 };
+        let block = ART + seek_gap + 26.0 + if sync { LYRIC_H + 3.0 } else if lyric.is_some() || note.is_some() { LYRIC_H } else { 0.0 };
         let top = (area.y + (area.h - block) / 2.0).max(area.y).round();
         let (art, text, ctl) = row_boxes(area, top);
         let phase = s.playing.then(|| wave_phase(now));
@@ -601,8 +601,7 @@ impl Panel for MusicPanel {
         draw_titles(p, text, &s, accent, s.playing);
         let glow = self.pressed.and_then(|(a, at)| press_glow(now.saturating_sub(at)).map(|k| (a, k)));
         draw_controls(p, ctl, s.playing, accent, glow, hits);
-        self.draw_volume(p, if sync{RectF{h:ctl.h-6.0,..ctl}}else{ctl}, accent, hits);
-        if sync{self.draw_offset(p,ctl,&key,hits);}
+        self.draw_volume(p, ctl, accent, hits);
 
         let duration = s.duration_ms;
         let frac = match (self.drag, duration) {
@@ -626,8 +625,9 @@ impl Panel for MusicPanel {
         let rem = format!("-{}", fmt_time(left_ms(duration, shown_ms)));
         p.text(&rem, times, &TextStyle { align: Align::Right, ..mono });
 
+        if sync { self.draw_offset(p,times,&key,hits); }
         if let Some((cur, next)) = lyric {
-            let y = times.y + 24.0;
+            let y = times.y + if sync { 27.0 } else { 24.0 };
             let st = TextStyle { size: 14.0, weight: 700, color: theme.text, align: Align::Center, ..TextStyle::default() };
             p.text(&cur, RectF { x: area.x, y, w: area.w, h: 20.0 }, &st);
             let nx = TextStyle { size: 12.0, weight: 400, color: theme.subtext, ..st };
@@ -782,19 +782,27 @@ mod tests {
     use crate::ui::painter::shot;
 
     #[test]
-    fn offset_pill_stays_clear_of_volume_and_seek(){
+    fn offset_pill_is_centred_above_lyrics_and_below_seek(){
         for w in [488.0,504.0,640.0,760.0]{
             let area=RectF{x:16.0,y:46.0,w,h:220.0};
-            let (art,_,ctl)=row_boxes(area,60.0);
-            let pill=offset_pill(ctl);
-            let volume_hit_bottom=ctl.y+ctl.h-6.0-10.0+11.0;
-            let seek_hit_top=art.y+ART+SEEK_GAP+6.0-12.0;
-            assert!(pill.y>volume_hit_bottom);
-            assert!(pill.y+pill.h<seek_hit_top);
-            assert!(pill.x>=ctl.x && pill.x+pill.w<=ctl.x+ctl.w);
-            let (left,right)=volume_bar_x_bounds(ctl);
-            assert!((pill.x+pill.w/2.0-(left+right)/2.0).abs()<0.01);
+            let seek_y=60.0+ART+SEEK_GAP;
+            let times=RectF{x:area.x,y:seek_y+9.0,w,h:18.0};
+            let pill=offset_pill(times);
+            assert!(pill.y>seek_y+12.0);
+            assert!(pill.y+pill.h<times.y+27.0);
+            assert!((pill.x+pill.w/2.0-(area.x+area.w/2.0)).abs()<0.01);
+            assert!(pill.x>area.x+70.0 && pill.x+pill.w<area.x+area.w-70.0);
         }
+    }
+    #[test]
+    fn expanded_lyrics_off_prevents_delay_changes_but_keeps_compact_offset() {
+        let mut m=playing();
+        let s=m.snap.as_ref().unwrap().clone();
+        m.offsets.push(((s.title.clone(),s.artist.clone()),1000));
+        m.lyrics_on=false;
+        assert!(!m.change_offset(100));
+        assert_eq!(m.offset(& (s.title.clone(),s.artist.clone())),1000);
+        assert!(m.lyric_pair(&s,88_500).is_none());
     }
     #[test]
     fn lyric_delay_moves_both_views_without_changing_song_time(){

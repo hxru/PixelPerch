@@ -85,11 +85,17 @@ fn d2d_rect(r: RectF) -> D2D_RECT_F {
 
 /// Measure a compact lyric with the same font and weight as Painter::text.
 pub fn compact_lyric_width(dwrite:&IDWriteFactory,text:&str)->Option<f32>{
+    measure_text_width(dwrite,text,12.0,500)
+}
+
+/// Measure one line with the same typeface, weight and locale used by Painter.
+pub fn measure_text_width(dwrite:&IDWriteFactory,text:&str,size:f32,weight:u16)->Option<f32>{
+    if text.is_empty() {return Some(0.0);}
     let wide:Vec<u16>=text.encode_utf16().collect();
     unsafe{
-        let f=dwrite.CreateTextFormat(w!("Segoe UI Variable Text"),None,DWRITE_FONT_WEIGHT(500),DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,12.0,&HSTRING::from(crate::i18n::current().locale())).ok()?;
+        let f=dwrite.CreateTextFormat(w!("Segoe UI Variable Text"),None,DWRITE_FONT_WEIGHT(weight as i32),DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,&HSTRING::from(crate::i18n::current().locale())).ok()?;
         f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
-        let layout=dwrite.CreateTextLayout(&wide,&f,100_000.0,24.0).ok()?;
+        let layout=dwrite.CreateTextLayout(&wide,&f,100_000.0,size*2.0).ok()?;
         let mut m=windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut m).ok()?;
         Some(m.widthIncludingTrailingWhitespace)
