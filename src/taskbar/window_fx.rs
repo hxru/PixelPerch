@@ -74,8 +74,14 @@ fn bounds(h:HWND)->Option<RectI>{
 fn inside(r:RectI,m:RectI)->bool {
     r.width()>0 && r.height()>0 && r.left>=m.left && r.top>=m.top && r.right<=m.right && r.bottom<=m.bottom
 }
-fn intersect(r:RectI,m:RectI)->RectI{
-    RectI{left:r.left.max(m.left),top:r.top.max(m.top),right:r.right.min(m.right),bottom:r.bottom.min(m.bottom)}
+/// Allow a Genie transition between two connected screens without changing
+/// the real window's monitor. Windows gets the fallback for spanning/offscreen
+/// windows or an unusually large desktop bounding rectangle.
+fn valid_transition_frame(from:RectI,to:RectI,source_monitor:RectI,dock_monitor:RectI)->Option<RectI>{
+    if !inside(from,source_monitor)||!inside(to,dock_monitor){return None;}
+    let frame=from.union(&to);
+    if frame.width()>8192 || frame.height()>8192{return None;}
+    Some(frame)
 }
 fn target_icon(r:RectI)->RectI {
     let n=((r.width().min(r.height()) as f32)*0.72).round().max(1.0) as i32;
@@ -298,7 +304,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
 }
 
 /// Only called for explicit task-icon clicks, never for shell events.
-/// Restore requires a location from a successful same-monitor minimise.
+/// Restore requires a location from a successful dock minimise.
 pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,dock:HWND,restoring:bool)->bool{
     finish();
     prune();
@@ -316,15 +322,19 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         crate::log::debug("window effect: no remembered restore bounds; using Windows");
         return false;
     };
-    // Do not create a multi-monitor covering overlay; on a window spanning
-    // screens (or a button on another monitor) keep Windows' native effect.
-    if !inside(from,monitor){
-        crate::log::debug("window effect: target outside the dock monitor; using Windows");
-        return false;
-    }
-    let from=intersect(from,monitor);
+    // The destination is always the dock icon that the user actually
+    // clicked. A Genie image can cross connected displays in physical
+    // screen coordinates; the real window is never moved. Keep the unchanged
+    // single-monitor rule for the other experimental effects.
+    let source_monitor=if inside(from,monitor){Some(monitor)}
+        else if cfg.window_effect==WindowEffect::Genie{
+            crate::monitors::enumerate().into_iter().find(|m|inside(from,m.rect)).map(|m|m.rect)
+        }else{None};
     let to=target_icon(anchor);
-    let frame=from.union(&to);
+    let Some(frame)=source_monitor.and_then(|m|valid_transition_frame(from,to,m,monitor))else{
+        crate::log::debug("window effect: invalid monitor transition bounds; using Windows");
+        return false;
+    };
     let picture=if cfg.window_effect==WindowEffect::Genie{
         let p=if restoring{saved.and_then(|r|r.picture).filter(|p|!p.expired())}else{genie::capture(dev,hwnd,from)};
         if p.is_none(){
@@ -341,7 +351,7 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         crate::log::debug("window effect: initial frame failed; using Windows");
         return false;
     }
-    let duration=cfg.window_animation_ms.clamp(150,800) as u64;
+    let duration=cfg.window_duration(restoring) as u64;
     if let Some(g)=&mut overlay.genie{
         if !g.start(duration,restoring){
             crate::log::debug("window effect: compositor start failed; using Windows");
@@ -366,6 +376,22 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn genie_transition_accepts_secondary_screens_on_all_sides(){
+        let primary=RectI{left:0,top:0,right:1920,bottom:1080};
+        let dock=RectI{left:900,top:1020,right:940,bottom:1060};
+        for secondary in [
+            RectI{left:-1920,top:0,right:0,bottom:1080},
+            RectI{left:1920,top:0,right:3840,bottom:1080},
+            RectI{left:0,top:-1080,right:1920,bottom:0},
+            RectI{left:0,top:1080,right:1920,bottom:2160},
+        ]{
+            let from=RectI{left:secondary.left+40,top:secondary.top+30,right:secondary.right-20,bottom:secondary.bottom-10};
+            assert_eq!(valid_transition_frame(from,dock,secondary,primary),Some(from.union(&dock)));
+        }
+        let offscreen=RectI{left:-100,top:0,right:100,bottom:300};
+        assert!(valid_transition_frame(offscreen,dock,primary,primary).is_none());
+    }
     #[test]
     fn strips_start_and_end_at_exact_rectangles_on_all_edges(){
         let from=RectI{left:-800,top:40,right:-100,bottom:540};
