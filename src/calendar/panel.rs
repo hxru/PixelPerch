@@ -243,6 +243,7 @@ impl CalendarPanel {
         for (i, d) in days.iter().enumerate() {
             let cell = RectF { x: r.x + (i % 7) as f32 * cw, y: r.y + NAMES_H + (i / 7) as f32 * ch, w: cw, h: ch };
             let mark = RectF { x: cell.x + (cw - MARK) / 2.0, y: cell.y + (ch - MARK) / 2.0, w: MARK, h: MARK };
+            p.light_as(mark, MARK / 2.0);
             let ours = Month::of(*d) == self.month;
             let color = if *d == today {
                 p.round_rect(mark, MARK / 2.0, theme.accent);

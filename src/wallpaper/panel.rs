@@ -202,6 +202,7 @@ impl WallPanel {
             let w = p.text_width(name, &st).ceil() + 2.0 * pad;
             let chip = RectF { x, y: r.y + (r.h - CHIP_H) / 2.0, w, h: CHIP_H };
             let here = section == self.section;
+            p.light_as(chip, CHIP_H / 2.0);
             if here {
                 p.round_rect(chip, CHIP_H / 2.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x28));
             }
@@ -399,6 +400,7 @@ impl Panel for WallPanel {
         }
         let cards = cards(&shelf.pictures);
         shelf.scroll = shelf.scroll.clamp(0.0, max_scroll(cards.len(), strip));
+        crate::ui::scroll::report(strip, shelf.scroll, strip.w + max_scroll(cards.len(), strip), true);
         let scroll = shelf.scroll;
         p.push_clip(strip);
         for (i, pick) in cards.iter().enumerate() {
@@ -458,6 +460,14 @@ impl Panel for WallPanel {
             }
             _ => false,
         }
+    }
+
+    fn smooth_wheel(&self) -> bool {
+        true
+    }
+
+    fn set_scroll(&mut self, v: f32) {
+        self.shelf().scroll = v;
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {

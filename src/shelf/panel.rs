@@ -264,6 +264,7 @@ impl ShelfPanel {
         let w = (r.w + GAP) / across as f32 - GAP;
         let rows = self.items.len().div_ceil(across) as f32;
         self.scroll = self.scroll.min(rows * (TILE_H + GAP) - GAP - r.h).max(0.0);
+        crate::ui::scroll::report(r, self.scroll, rows * (TILE_H + GAP) - GAP, false);
         p.push_clip(r);
         let mut mine = Vec::new();
         for (n, i) in self.items.iter().enumerate() {
@@ -376,6 +377,14 @@ impl Panel for ShelfPanel {
 
     fn on_hover(&mut self, x: f32, y: f32) {
         self.at = (x, y);
+    }
+
+    fn smooth_wheel(&self) -> bool {
+        true
+    }
+
+    fn set_scroll(&mut self, v: f32) {
+        self.scroll = v;
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {

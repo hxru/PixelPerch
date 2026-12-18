@@ -198,6 +198,15 @@ pub trait Panel {
     fn holds_open(&self) -> bool {
         false
     }
+    /// The wheel scrolls smoothly here (a list or strip with a pixel offset
+    /// that `on_wheel` may be given in small steps). Such a panel also
+    /// reports its extent while drawing (`ui::scroll::report`) and takes
+    /// `set_scroll` from the scrollbar.
+    fn smooth_wheel(&self) -> bool {
+        false
+    }
+    /// The scrollbar was dragged: the offset it asks for.
+    fn set_scroll(&mut self, _offset: f32) {}
     /// Mouse wheel over the open panel (120 per notch, positive = away).
     fn on_wheel(&mut self, _delta: i32) -> bool {
         false

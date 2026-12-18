@@ -8,3 +8,5 @@ pub mod textbox;
 pub mod brand;
 pub mod curves;
 pub mod touch;
+pub mod hover;
+pub mod scroll;

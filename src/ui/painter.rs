@@ -30,6 +30,7 @@ use windows::core::{HSTRING, Interface, Result, w};
 use crate::config::{Rgba, Theme};
 use crate::i18n::Lang;
 use crate::layout::RectF;
+use crate::ui::hover::Shape;
 
 /// Drawings are this many units wide and high.
 const SVG_SIDE: f32 = 24.0;
@@ -100,6 +101,9 @@ pub struct Painter<'a> {
     dwrite: &'a IDWriteFactory,
     cache: &'a TextCache,
     brush: ID2D1SolidColorBrush,
+    /// The filled shapes drawn so far, for the light under the pointer; `None`
+    /// where nobody asks for them.
+    shapes: Option<Vec<Shape>>,
 }
 
 /// Sets `ctx` up for DIPs at `scale`. The surface may be an atlas: `offset`
@@ -130,13 +134,35 @@ pub fn draw_on<F: FnOnce(&mut Painter)>(
         place(&ctx, scale, offset);
         ctx.Clear(Some(&D2D1_COLOR_F::default()));
         let brush = ctx.CreateSolidColorBrush(&d2d_color(theme.text), None)?;
-        let mut p = Painter { ctx, theme, dwrite, cache, brush };
+        let mut p = Painter { ctx, theme, dwrite, cache, brush, shapes: None };
         f(&mut p);
         interop.EndDraw()
     }
 }
 
 impl Painter<'_> {
+    /// From here on, keeps the shapes that are drawn (see `take_shapes`).
+    pub fn keep_shapes(&mut self) {
+        self.shapes = Some(Vec::new());
+    }
+
+    /// The shapes drawn since `keep_shapes`.
+    pub fn take_shapes(&mut self) -> Vec<Shape> {
+        self.shapes.take().unwrap_or_default()
+    }
+
+    /// Says where the light under the pointer goes for something that is not
+    /// drawn as a filled shape of its own. Draws nothing.
+    pub fn light_as(&mut self, rect: RectF, radius: f32) {
+        self.note(Shape { rect, radius, meant: true });
+    }
+
+    fn note(&mut self, s: Shape) {
+        if let Some(list) = &mut self.shapes {
+            list.push(s);
+        }
+    }
+
     fn set(&self, c: Rgba) {
         unsafe { self.brush.SetColor(&d2d_color(c)) }
     }
@@ -186,6 +212,7 @@ impl Painter<'_> {
     }
 
     pub fn round_rect(&mut self, r: RectF, radius: f32, c: Rgba) {
+        self.note(Shape { rect: r, radius, meant: false });
         self.set(c);
         let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: radius, radiusY: radius };
         unsafe { self.ctx.FillRoundedRectangle(&rr, &self.brush) }
@@ -217,6 +244,7 @@ impl Painter<'_> {
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, c: Rgba) {
+        self.note(Shape { rect: RectF { x: cx - radius, y: cy - radius, w: 2.0 * radius, h: 2.0 * radius }, radius, meant: false });
         self.set(c);
         let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: radius, radiusY: radius };
         unsafe { self.ctx.FillEllipse(&e, &self.brush) }
@@ -530,7 +558,7 @@ pub mod shot {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
             let (theme, cache) = (Theme::default(), TextCache::default());
             let brush = ctx.CreateSolidColorBrush(&d2d_color(theme.text), None).unwrap();
-            f(&mut Painter { ctx: ctx.clone(), theme: &theme, dwrite: &dwrite, cache: &cache, brush });
+            f(&mut Painter { ctx: ctx.clone(), theme: &theme, dwrite: &dwrite, cache: &cache, brush, shapes: None });
             ctx.EndDraw(None, None).unwrap();
             read.CopyFromBitmap(None, &target, None).unwrap();
             let map = read.Map(D2D1_MAP_OPTIONS_READ).unwrap();

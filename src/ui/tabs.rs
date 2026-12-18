@@ -12,6 +12,8 @@ const TAB_SIZE: f32 = 32.0;
 /// The room between a tab's content and the island's sides and bottom.
 const PANEL_INSET: f32 = 16.0;
 const TAB_GAP: f32 = 4.0;
+/// The corners of the light around a tab's icon.
+const TAB_LIGHT_R: f32 = 9.0;
 
 /// Kept free on both sides of the tabs: an arrow to update with fits there.
 const SIDE: f32 = 44.0;
@@ -109,7 +111,10 @@ pub fn draw_tabs(p: &mut Painter, full: RectF, order: &[PanelId], active: PanelI
         let r = RectF { x, y, w: step, h: TAB_SIZE };
         let selected = id == active;
         let color = if selected { theme.text } else { theme.subtext };
-        p.icon(id.glyph(), RectF { h: TAB_SIZE - 6.0, ..r }, 15.0, color);
+        // The dot's room is below the icon, so the icon's middle is not the cell's.
+        let icon = RectF { h: TAB_SIZE - 6.0, ..r };
+        p.icon(id.glyph(), icon, 15.0, color);
+        p.light_as(RectF { x: icon.x + 1.0, w: icon.w - 2.0, ..icon }, TAB_LIGHT_R);
         if selected {
             let dot = marker.unwrap_or_else(|| Marker::resting(index));
             let center = left + (dot.slot + 0.5) * step;

@@ -138,6 +138,7 @@ impl NotesPanel {
         self.list = list;
         let all = self.notes.len() as f32 * (ROW_H + ROW_GAP) - ROW_GAP;
         self.scroll = self.scroll.min(all - list.h).max(0.0);
+        crate::ui::scroll::report(list, self.scroll, all, false);
         p.push_clip(list);
         for (i, n) in self.notes.iter().enumerate() {
             let row = RectF { y: list.y + i as f32 * (ROW_H + ROW_GAP) - self.scroll, h: ROW_H, ..list };
@@ -272,6 +273,14 @@ impl Panel for NotesPanel {
 
     fn holds_open(&self) -> bool {
         self.text.keys.has_keyboard()
+    }
+
+    fn smooth_wheel(&self) -> bool {
+        true
+    }
+
+    fn set_scroll(&mut self, v: f32) {
+        self.scroll = v;
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {

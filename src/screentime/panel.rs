@@ -176,6 +176,7 @@ impl TimePanel {
         let shown = apps.len().min(MOST);
         let any_behind = apps.iter().any(|a| a.behind >= MINUTE);
         self.scroll = self.scroll.min(shown as f32 * ROW_H - r.h).max(0.0);
+        crate::ui::scroll::report(r, self.scroll, shown as f32 * ROW_H, false);
         p.push_clip(r);
         for (i, Used { name, front, behind }) in apps.iter().take(shown).enumerate() {
             let row = RectF { y: r.y + i as f32 * ROW_H - self.scroll, h: ROW_H, ..r };
@@ -259,6 +260,14 @@ impl Panel for TimePanel {
 
     fn tick_ms(&self) -> Option<u32> {
         Some(if self.clear_armed.is_some() { 500 } else { TICK_MS })
+    }
+
+    fn smooth_wheel(&self) -> bool {
+        true
+    }
+
+    fn set_scroll(&mut self, v: f32) {
+        self.scroll = v;
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {

@@ -482,6 +482,7 @@ impl Panel for ClipPanel {
             return;
         }
         self.scroll = clamp_scroll(self.scroll, shown.len(), CARD_W, CARD_GAP, strip.w);
+        crate::ui::scroll::report(strip, self.scroll, shown.len() as f32 * (CARD_W + CARD_GAP) - CARD_GAP, true);
         let now = now_unix_ms();
         p.push_clip(strip);
         for (i, it) in shown.iter().enumerate() {
@@ -593,6 +594,14 @@ impl Panel for ClipPanel {
         self.search.type_char(c);
         self.scroll = 0.0;
         true
+    }
+
+    fn smooth_wheel(&self) -> bool {
+        true
+    }
+
+    fn set_scroll(&mut self, v: f32) {
+        self.scroll = v;
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {

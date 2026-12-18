@@ -52,6 +52,9 @@ pub struct IslandVisual {
     hl: SpriteVisual,
     hl_geo: CompositionRoundedRectangleGeometry,
     hl_on: bool,
+    /// The thin scrollbar over a scrolling tab.
+    bar: SpriteVisual,
+    bar_geo: CompositionRoundedRectangleGeometry,
     surface: CompositionDrawingSurface,
     /// Equaliser bars shown on the closed island while music plays; animated
     /// by the compositor so the app does no per-frame work.
@@ -141,7 +144,7 @@ fn spring3(c: &windows::UI::Composition::Compositor, pace: f32, v: Vector3) -> R
 fn fade(c: &windows::UI::Composition::Compositor, pace: f32, to: f32, ms: i64) -> Result<windows::UI::Composition::ScalarKeyFrameAnimation> {
     let a = c.CreateScalarKeyFrameAnimation()?;
     a.InsertKeyFrame(1.0, to)?;
-    a.SetDuration(TimeSpan { duration: (ms as f32 * pace) as i64 * 10_000 })?;
+    a.SetDuration(TimeSpan { duration: ((ms as f32 * pace) as i64).max(1) * 10_000 })?;
     Ok(a)
 }
 
@@ -200,6 +203,17 @@ impl IslandVisual {
         let bars = c.CreateContainerVisual()?;
         bars.SetIsVisible(false)?;
         kids.InsertAtTop(&bars)?;
+        // The scrollbar lies over the content, in the content's frame.
+        let bar_layer = c.CreateContainerVisual()?;
+        let bar = c.CreateSpriteVisual()?;
+        bar.SetOpacity(0.0)?;
+        let bar_geo = c.CreateRoundedRectangleGeometry()?;
+        bar.SetClip(&c.CreateGeometricClipWithGeometry(&bar_geo)?)?;
+        let follow_bar = c.CreateExpressionAnimationWithExpression(&HSTRING::from("bar.Size"))?;
+        follow_bar.SetReferenceParameter(&HSTRING::from("bar"), &bar)?;
+        bar_geo.StartAnimation(&HSTRING::from("Size"), &follow_bar)?;
+        bar_layer.Children()?.InsertAtTop(&bar)?;
+        kids.InsertAtTop(&bar_layer)?;
 
         let surface = dev.create_surface(1.0, 1.0)?;
         let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
@@ -218,6 +232,7 @@ impl IslandVisual {
         pin.SetReferenceParameter(&HSTRING::from("anchor"), &anchor)?;
         content.StartAnimation(&HSTRING::from("Offset"), &pin)?;
         hl_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
+        bar_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
         dock_icons.StartAnimation(&HSTRING::from("Offset"), &pin)?;
 
         Ok(Self {
@@ -235,6 +250,8 @@ impl IslandVisual {
             hl,
             hl_geo,
             hl_on: false,
+            bar,
+            bar_geo,
             surface,
             bars,
             bar_sprites: Vec::new(),
@@ -452,11 +469,50 @@ impl IslandVisual {
     /// gliding there with the island's spring if it is already showing;
     /// `None` fades it out.
     pub fn set_highlight(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba) -> Result<()> {
+        self.highlight_fading(r, radius, col, HIGHLIGHT_FADE_MS)
+    }
+
+    pub fn set_hover(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, animate: bool) -> Result<()> {
+        self.highlight_fading(r, radius, col, if animate { 120 } else { 1 })
+    }
+
+    /// Puts the scrollbar's thumb at `r` (physical px, from the content's
+    /// corner), or hides it. With `wake` it shows at once and fades out again
+    /// a moment later; without, it keeps what it is doing. The compositor
+    /// does the fading, so the app has no timer for it.
+    pub fn set_scrollbar(&self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, wake: bool, animate: bool) -> Result<()> {
+        let c = &self.dev_compositor;
+        let opacity = HSTRING::from("Opacity");
+        let Some(r) = r else {
+            return self.bar.StartAnimation(&opacity, &fade(c, self.pace, 0.0, if animate { HIGHLIGHT_FADE_MS } else { 1 })?);
+        };
+        let off = Vector3 { x: r.x, y: r.y, z: 0.0 };
+        let size = Vector2 { x: r.w, y: r.h };
+        self.bar.SetBrush(&c.CreateColorBrushWithColor(color(col))?)?;
+        self.bar_geo.SetCornerRadius(Vector2 { x: radius, y: radius })?;
+        self.bar.SetOffset(off)?;
+        self.bar.SetSize(size)?;
+        self.bar.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off)?)?;
+        self.bar.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
+        if wake {
+            // Fully there for a while, then gone.
+            let ms = if animate { 1300 } else { 600 };
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 1.0)?;
+            a.InsertKeyFrame(if animate { 0.7 } else { 0.999 }, 1.0)?;
+            a.InsertKeyFrame(1.0, 0.0)?;
+            a.SetDuration(TimeSpan { duration: ms * 10_000 })?;
+            self.bar.StartAnimation(&opacity, &a)?;
+        }
+        Ok(())
+    }
+
+    fn highlight_fading(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, fade_ms: i64) -> Result<()> {
         let c = &self.dev_compositor;
         let Some(r) = r else {
             if self.hl_on {
                 self.hl_on = false;
-                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, 1.0, 0.0, HIGHLIGHT_FADE_MS)?)?;
+                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, 1.0, 0.0, fade_ms)?)?;
             }
             return Ok(());
         };
@@ -470,7 +526,7 @@ impl IslandVisual {
         self.hl.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off)?)?;
         self.hl.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
         if !self.hl_on {
-            self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, 1.0, 1.0, HIGHLIGHT_FADE_MS)?)?;
+            self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, 1.0, 1.0, fade_ms)?)?;
             self.hl_on = true;
         }
         Ok(())

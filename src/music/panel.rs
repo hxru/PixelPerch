@@ -241,6 +241,9 @@ fn draw_controls(
     skip_glyph(p, next, cy, 18.0, 1.0, c);
     for (x, a) in [(prev, MusicAction::Prev), (play, MusicAction::PlayPause), (next, MusicAction::Next)] {
         let rect = RectF { x: x - BUTTON_R, y: cy - BUTTON_R, w: 2.0 * BUTTON_R, h: 2.0 * BUTTON_R };
+        if a != MusicAction::PlayPause {
+            p.light_as(rect, BUTTON_R);
+        }
         hits.push(HitRegion { rect, action: Action::Music(a), drag: false });
     }
 }
