@@ -658,6 +658,15 @@ mod tests {
                     assert_eq!(parsed.custom.dock_mode(), c.custom.dock_mode());
                     parsed.custom.dock_background_mode = c.custom.dock_background_mode;
                 }
+                if (table, key) == ("custom", "window_restore_animation_ms") {
+                    // The first edit materializes an explicit restore duration;
+                    // older configs inherit their minimize duration instead.
+                    // Both must show and play the same default before editing.
+                    assert_eq!(parsed.custom.window_restore_animation_ms, Some(c.custom.window_duration(true)));
+                    assert_eq!(parsed.custom.window_duration(true), c.custom.window_duration(true));
+                    assert_eq!(parsed.custom.window_duration(false), c.custom.window_duration(false));
+                    parsed.custom.window_restore_animation_ms = c.custom.window_restore_animation_ms;
+                }
                 assert_eq!(parsed, c, "{table}.{key} default must round-trip");
             }
         }
