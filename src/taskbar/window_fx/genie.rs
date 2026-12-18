@@ -63,7 +63,8 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,from:RectI)->Option<Snapshot>{
         let copied=CreateDIBSection(Some(dc),&info,DIB_RGB_COLORS,&mut bits,None,0).and_then(|bmp|{
             let old=SelectObject(dc,bmp.into());
             let done=if sw==w && sh==h {BitBlt(dc,0,0,w,h,Some(source),x,y,SRCCOPY)}
-                else {StretchBlt(dc,0,0,w,h,Some(source),x,y,sw,sh,SRCCOPY)};
+                else if StretchBlt(dc,0,0,w,h,Some(source),x,y,sw,sh,SRCCOPY).as_bool() {Ok(())}
+                else {Err(windows::core::Error::from_thread())};
             let _=GdiFlush();
             let result=done.map(|_|std::slice::from_raw_parts(bits.cast::<u8>(),w as usize*h as usize*4).to_vec());
             SelectObject(dc,old);
