@@ -681,3 +681,5 @@ Pop up when Windows' banners are off	Показывать, даже если б�
 Turn off an app's banners in Windows to see it only here	Выключите баннеры приложения в Windows, чтобы видеть его только здесь
 Support PixelPerch	Поддержать PixelPerch
 Disconnected	Отключено
+Frequent	Частые
+Pinned	Закреплённые

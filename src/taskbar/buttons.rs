@@ -12,13 +12,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::bar::{BarHit, ICON, TaskCell};
-use super::flyout::{self, Flyout, FlyoutKind, MenuOf, RowHit};
+use super::flyout::{self, Flyout, FlyoutKind, MenuOf, MenuRowKind, RowHit};
 use super::geometry;
+use super::jumplist::{self, JumpAction};
 use super::pins::{self, PinTarget};
 use super::tasks::{self, Group, TaskClick, TaskWindow, click_action};
 use super::tray::host::Icon;
 use super::{Host, LANG_MS, TIMER_FADE, TIMER_LANG, WM_MOUSELEAVE, badges, icons, lang, point, winwatch};
-use crate::config::{BarApps, BarHide};
+use crate::config::{BarApps, BarHide, Rgba};
 use crate::events::AppEvent;
 use crate::layout::{RectF, RectI};
 use crate::log;
@@ -37,6 +38,8 @@ const GLYPH_CLOSE: char = '\u{E8BB}';
 const GLYPH_END: char = '\u{E71A}';
 const CLOSE_SIZE: f32 = 10.0;
 const ROW_TEXT: f32 = 13.0;
+const HEADER_TEXT: f32 = 11.5;
+const SEP_ALPHA: u8 = 0x22;
 const ROW_INDENT: f32 = 12.0;
 /// A menu line's leading icon or glyph (DIP), and the gap after it.
 const MENU_ICON: f32 = 16.0;
@@ -247,7 +250,7 @@ pub(super) enum MenuCmd {
     TogglePin(String),
     JumpNew(String),
     JumpBrowser(String, super::jump_list::BrowserAction),
-    JumpDestination(String),
+    Jump(JumpAction),
     CloseAll(String),
     EndTask(String),
     Open(String),
@@ -260,12 +263,37 @@ pub(super) enum MenuCmd {
 }
 
 pub(super) struct MenuItem {
+    kind: MenuRowKind,
     label: String,
     glyph: Option<char>,
     icon: Option<ID2D1Bitmap1>,
     /// The app in front, in the "more" list.
     bold: bool,
-    cmd: MenuCmd,
+    cmd: Option<MenuCmd>,
+}
+
+impl MenuItem {
+    fn item(label: String, glyph: Option<char>, icon: Option<ID2D1Bitmap1>, bold: bool, cmd: MenuCmd) -> Self {
+        Self { kind: MenuRowKind::Item, label, glyph, icon, bold, cmd: Some(cmd) }
+    }
+
+    fn header(label: String) -> Self {
+        Self { kind: MenuRowKind::Header, label, glyph: None, icon: None, bold: false, cmd: None }
+    }
+
+    fn separator() -> Self {
+        Self { kind: MenuRowKind::Separator, label: String::new(), glyph: None, icon: None, bold: false, cmd: None }
+    }
+}
+
+fn section_title(raw: &str) -> String {
+    match raw {
+        "Tasks" => tr("Tasks").to_string(),
+        "Pinned" => tr("Pinned").to_string(),
+        "Recent" => tr("Recent").to_string(),
+        "Frequent" => tr("Frequent").to_string(),
+        other => other.to_string(),
+    }
 }
 
 pub(super) fn now_ms() -> u64 {
@@ -282,6 +310,7 @@ pub(super) struct OpenFlyout {
     pub rows: Vec<isize>,
     /// A menu's lines.
     pub items: Vec<MenuItem>,
+    pub menu_width: f32,
     pub hover: Option<RowHit>,
     /// Leave tracking is on.
     pub tracking: bool,
@@ -292,14 +321,14 @@ pub(super) struct OpenFlyout {
 impl OpenFlyout {
     /// The "^" flyout with `tray`'s icons.
     pub fn tray(flyout: Flyout, bar: usize, anchor: RectI, tray: Vec<Icon>) -> OpenFlyout {
-        OpenFlyout { flyout, bar, anchor, rows: Vec::new(), items: Vec::new(), hover: None, tracking: false, tray }
+        OpenFlyout { flyout, bar, anchor, rows: Vec::new(), items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray }
     }
 
     fn is_menu(&self) -> bool {
         matches!(self.flyout.kind, FlyoutKind::Menu(_))
     }
 
-    fn is_overflow(&self) -> bool {
+    pub(super) fn is_overflow(&self) -> bool {
         self.flyout.kind == FlyoutKind::TrayOverflow
     }
 
@@ -311,8 +340,9 @@ impl OpenFlyout {
             return Some((RowHit::Open(i), cells[i]));
         }
         if self.is_menu() {
-            let rows = flyout::menu_rows(self.items.len());
-            let i = flyout::menu_hit(&rows, x, y)?;
+            let kinds: Vec<MenuRowKind> = self.items.iter().map(|it| it.kind).collect();
+            let (rows, _) = flyout::menu_layout(&kinds, self.menu_width);
+            let i = flyout::menu_hit_kinds(&rows, &kinds, x, y)?;
             return Some((RowHit::Open(i), rows[i]));
         }
         let rows = flyout::row_rects(self.rows.len(), flyout::LIST_W);
@@ -473,51 +503,93 @@ impl Host {
         }
     }
 
-    /// Right click on app `g`: pin or unpin, and close its windows.
+    /// Right click on app `g`: Jump List (if any), launch new window, pin or
+    /// unpin, and close its windows.
     pub(super) fn task_menu(&mut self, i: usize, g: usize) {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         let key = group.key.clone();
-        let mut items: Vec<MenuItem> = task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task())
-            .into_iter()
-            .map(|l| MenuItem {
-                label: tr(l.label()).to_string(),
-                glyph: Some(l.glyph()),
-                icon: None,
-                bold: false,
-                cmd: match l {
-                    TaskLine::Pin | TaskLine::Unpin => MenuCmd::TogglePin(key.clone()),
-                    TaskLine::CloseOne | TaskLine::CloseAll => MenuCmd::CloseAll(key.clone()),
-                    TaskLine::EndTask => MenuCmd::EndTask(key.clone()),
-                },
-            })
-            .collect();
+        let anchor = self.bars[i].part_on_screen(BarHit::Task(g));
+        let base_lines = task_lines(group.pin.is_some(), group.windows.len(), windows_offers_end_task());
+        let mut fallback = Vec::new();
         if self.custom.jump_lists {
             let pin_keys = self.pin_entry(&group).map(|e| pins::keys_for(&e)).unwrap_or_default();
             let window = self.first_window(&group);
             let id = window.and_then(|w| w.aumid.as_deref()).or(pin_keys.aumid.as_deref());
             let exe = window.map(|w| w.exe.clone()).filter(|e| !e.is_empty())
                 .or(pin_keys.exe).or_else(|| id.and_then(pins::program_of_app));
-            let mut extra = Vec::new();
             if let Some(exe) = exe.filter(|e| super::jump_list::browser(e).is_some()) {
                 for (label, action) in super::jump_list::browser_actions(&exe) {
-                    extra.push(MenuItem { label: label.into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false,
-                        cmd: MenuCmd::JumpBrowser(exe.clone(), action) });
+                    fallback.push(MenuItem::item(label.into(), Some(GLYPH_OPEN), None, false, MenuCmd::JumpBrowser(exe.clone(), action)));
                 }
             } else if self.launch_entry(&group).is_some() {
-                extra.push(MenuItem { label: "Open new instance".into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false,
-                    cmd: MenuCmd::JumpNew(key.clone()) });
+                fallback.push(MenuItem::item("Open new instance".into(), Some(GLYPH_OPEN), None, false, MenuCmd::JumpNew(key.clone())));
             }
-            if let Some(id) = id {
-                for (label, target) in super::jump_list::destinations(id) {
-                    extra.push(MenuItem { label, glyph: Some(GLYPH_OPEN), icon: None, bold: false,
-                        cmd: MenuCmd::JumpDestination(target) });
-                }
-            }
-            extra.append(&mut items);
-            items = extra;
         }
-        let anchor = self.bars[i].part_on_screen(BarHit::Task(g));
-        self.toggle_menu(i, MenuOf::Task(key), items, anchor);
+        let jl = if self.custom.jump_lists { jumplist::load_for_group(self.first_window(&group), self.pin_entry(&group).as_deref()) } else { jumplist::JumpList::default() };
+        let fixed_items = fallback.len() + base_lines.len();
+        // The icons have their own time: a slow list does not take it.
+        let deadline = std::time::Instant::now() + jumplist::LOAD_BUDGET;
+        let section_meta: Vec<(usize, bool, bool)> = jl
+            .sections
+            .iter()
+            .map(|s| (s.items.len(), s.title == "Tasks", !s.title.is_empty()))
+            .collect();
+        let keep = if let Some(a) = anchor {
+            let max_h = flyout::menu_max_height(a, self.bars[i].monitor.rect, self.bars[i].monitor.scale, self.bars[i].side);
+            flyout::fit_jump_sections(&section_meta, fixed_items, max_h)
+        } else {
+            section_meta.iter().map(|s| s.0).collect()
+        };
+        let fitted: Vec<_> = jl
+            .sections
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(mut s, k)| {
+                if k == 0 {
+                    return None;
+                }
+                s.items.truncate(k);
+                Some(s)
+            })
+            .collect();
+        let has_jump = !fitted.is_empty();
+        let icon_px = icons::native_icon_px(MENU_ICON, self.bars[i].monitor.scale);
+        let sources = self.icon_sources(&group);
+        let app_icon = if has_jump { self.icons.get(&self.dev, &group.key, &sources, icon_px) } else { None };
+
+        let mut items = Vec::new();
+        for (idx, section) in fitted.into_iter().enumerate() {
+            if idx > 0 {
+                items.push(MenuItem::separator());
+            }
+            if !section.title.is_empty() {
+                items.push(MenuItem::header(section_title(&section.title)));
+            }
+            for item in section.items {
+                let icon = if std::time::Instant::now() < deadline {
+                    jumplist::load_item_icon(&self.dev, &item, icon_px).or_else(|| app_icon.clone())
+                } else {
+                    app_icon.clone()
+                };
+                items.push(MenuItem::item(item.label, None, icon, false, MenuCmd::Jump(item.action)));
+            }
+        }
+        if has_jump {
+            items.push(MenuItem::separator());
+        }
+        fallback.retain(|f| !items.iter().any(|it| it.label.eq_ignore_ascii_case(&f.label)));
+        items.extend(fallback);
+        for l in base_lines {
+            let cmd = match l {
+                TaskLine::Pin | TaskLine::Unpin => MenuCmd::TogglePin(key.clone()),
+                TaskLine::CloseOne | TaskLine::CloseAll => MenuCmd::CloseAll(key.clone()),
+                TaskLine::EndTask => MenuCmd::EndTask(key.clone()),
+            };
+            items.push(MenuItem::item(tr(l.label()).to_string(), Some(l.glyph()), None, false, cmd));
+        }
+
+        let width = if has_jump { flyout::MENU_TASK_W } else { flyout::MENU_W };
+        self.toggle_menu(i, MenuOf::Task(key), items, anchor, width);
     }
 
     /// The apps that didn't fit, with their icons; picking one acts like a
@@ -534,16 +606,16 @@ impl Host {
         for g in &hidden {
             let sources = self.icon_sources(g);
             let icon = self.icons.get(&self.dev, &g.key, &sources, px);
-            items.push(MenuItem {
-                label: self.group_name(g),
-                glyph: None,
+            items.push(MenuItem::item(
+                self.group_name(g),
+                None,
                 icon,
-                bold: active.is_some_and(|a| g.windows.contains(&a)),
-                cmd: MenuCmd::Open(g.key.clone()),
-            });
+                active.is_some_and(|a| g.windows.contains(&a)),
+                MenuCmd::Open(g.key.clone()),
+            ));
         }
         let anchor = self.bars[i].part_on_screen(BarHit::More);
-        self.toggle_menu(i, MenuOf::More, items, anchor);
+        self.toggle_menu(i, MenuOf::More, items, anchor, flyout::MENU_W);
     }
 
     /// The keyboard languages, the one in use in bold; picking one switches.
@@ -553,10 +625,10 @@ impl Host {
         self.lang_target = front.unwrap_or_default();
         let items = lang::rows(&lang::installed(), lang::current_hkl())
             .into_iter()
-            .map(|(hkl, label, bold)| MenuItem { label, glyph: None, icon: None, bold, cmd: MenuCmd::Language(hkl) })
+            .map(|(hkl, label, bold)| MenuItem::item(label, None, None, bold, MenuCmd::Language(hkl)))
             .collect();
         let anchor = self.bars[i].part_on_screen(BarHit::Lang);
-        self.toggle_menu(i, MenuOf::Lang, items, anchor);
+        self.toggle_menu(i, MenuOf::Lang, items, anchor, flyout::MENU_W);
     }
 
     /// Right click on the dock itself, at (`x`, `y`) in bar `i` (client px).
@@ -567,36 +639,40 @@ impl Host {
         let update = matches!(crate::update::status(), crate::update::Status::Ready(_));
         let items = dock_lines(super::paused(), hides, super::enabled(), update)
             .into_iter()
-            .map(|l| MenuItem { label: tr(l.label()).into(), glyph: l.glyph(), icon: None, bold: l == DockLine::Update, cmd: l.cmd() })
+            .map(|l| MenuItem::item(tr(l.label()).into(), l.glyph(), None, l == DockLine::Update, l.cmd()))
             .collect();
         let b = &self.bars[i];
         let anchor = geometry::pointer_anchor(b.rect, b.rect.left + x, b.rect.top + y, b.side.is_vertical());
-        self.toggle_menu(i, MenuOf::Dock, items, Some(anchor));
+        self.toggle_menu(i, MenuOf::Dock, items, Some(anchor), flyout::MENU_W);
     }
 
     /// Right click on a tray icon whose app can't be reached for its own menu.
     pub(super) fn silent_menu(&mut self, i: usize, icon: &Icon, anchor: Option<RectI>) {
-        let open = MenuItem { label: tr("Open").into(), glyph: Some(GLYPH_OPEN), icon: None, bold: false, cmd: MenuCmd::Start(icon.exe.clone()) };
-        self.toggle_menu(i, MenuOf::Tray(icon.id), vec![open], anchor);
+        let open = MenuItem::item(tr("Open").into(), Some(GLYPH_OPEN), None, false, MenuCmd::Start(icon.exe.clone()));
+        self.toggle_menu(i, MenuOf::Tray(icon.id), vec![open], anchor, flyout::MENU_W);
     }
 
     /// Opens a glass menu beside `anchor`, or closes it when it's already
     /// open (or only just closed).
-    fn toggle_menu(&mut self, i: usize, of: MenuOf, items: Vec<MenuItem>, anchor: Option<RectI>) {
+    fn toggle_menu(&mut self, i: usize, of: MenuOf, items: Vec<MenuItem>, anchor: Option<RectI>, width: f32) {
         let Some(anchor) = anchor else { return };
         let kind = FlyoutKind::Menu(of);
-        if self.flyout.as_ref().is_some_and(|f| f.flyout.kind == kind) {
+        if let Some(f) = self.flyout.as_ref().filter(|f| f.flyout.kind == kind) {
+            let same = f.bar == i;
             self.close_flyout();
-            return;
+            if same {
+                return;
+            }
         }
-        let last = self.last_close.as_ref().map(|(k, t)| (k, *t));
+        let last = self.last_close.as_ref().filter(|(_, b, _)| *b == i).map(|(k, _, t)| (k, *t));
         if !flyout::should_reopen(last, &kind, now_ms()) {
             return;
         }
-        let size = flyout::menu_size(items.len());
+        let kinds: Vec<MenuRowKind> = items.iter().map(|it| it.kind).collect();
+        let (_, size) = flyout::menu_layout(&kinds, width);
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows: Vec::new(), items, hover: None, tracking: false, tray: Vec::new() };
+                let open = OpenFlyout { flyout: f, bar: i, anchor, rows: Vec::new(), items, menu_width: width, hover: None, tracking: false, tray: Vec::new() };
                 self.draw_menu(&open);
                 open.flyout.show();
                 self.replace_flyout(open);
@@ -606,19 +682,32 @@ impl Host {
     }
 
     fn draw_menu(&self, f: &OpenFlyout) {
-        let rows = flyout::menu_rows(f.items.len());
+        let kinds: Vec<MenuRowKind> = f.items.iter().map(|it| it.kind).collect();
+        let (rows, _) = flyout::menu_layout(&kinds, f.menu_width);
         let theme = &self.theme;
         let res = f.flyout.draw(&self.dev, &self.text, theme, |p| {
             for (r, it) in rows.iter().zip(&f.items) {
-                let lead = RectF { x: r.x + ROW_INDENT, y: r.y + (r.h - MENU_ICON) / 2.0, w: MENU_ICON, h: MENU_ICON };
-                if let Some(bmp) = &it.icon {
-                    p.crisp_image(bmp, lead);
-                } else if let Some(g) = it.glyph {
-                    p.icon(g, lead, MENU_GLYPH, theme.text);
+                match it.kind {
+                    MenuRowKind::Header => {
+                        let st = TextStyle { size: HEADER_TEXT, weight: 600, color: theme.subtext, align: Align::Left, ..TextStyle::default() };
+                        p.text(&it.label, RectF { x: r.x + ROW_INDENT, y: r.y + 3.0, w: r.w - 2.0 * ROW_INDENT, h: r.h - 3.0 }, &st);
+                    }
+                    MenuRowKind::Separator => {
+                        let line = RectF { x: r.x + ROW_INDENT, y: r.y + (r.h - 1.0) / 2.0, w: r.w - 2.0 * ROW_INDENT, h: 1.0 };
+                        p.round_rect(line, 0.0, Rgba(theme.text.0, theme.text.1, theme.text.2, SEP_ALPHA));
+                    }
+                    MenuRowKind::Item => {
+                        let lead = RectF { x: r.x + ROW_INDENT, y: r.y + (r.h - MENU_ICON) / 2.0, w: MENU_ICON, h: MENU_ICON };
+                        if let Some(bmp) = &it.icon {
+                            p.crisp_image(bmp, lead);
+                        } else if let Some(g) = it.glyph {
+                            p.icon(g, lead, MENU_GLYPH, theme.text);
+                        }
+                        let st = TextStyle { size: ROW_TEXT, weight: if it.bold { 600 } else { 400 }, color: theme.text, align: Align::Left, ..TextStyle::default() };
+                        let tx = lead.x + MENU_ICON + MENU_GAP;
+                        p.text(&it.label, RectF { x: tx, w: r.x + r.w - tx - ROW_INDENT, ..*r }, &st);
+                    }
                 }
-                let st = TextStyle { size: ROW_TEXT, weight: if it.bold { 600 } else { 400 }, color: theme.text, align: Align::Left, ..TextStyle::default() };
-                let tx = lead.x + MENU_ICON + MENU_GAP;
-                p.text(&it.label, RectF { x: tx, w: r.x + r.w - tx - ROW_INDENT, ..*r }, &st);
             }
         });
         if let Err(e) = res {
@@ -642,7 +731,7 @@ impl Host {
                 if let Some(g) = find(&key) { self.launch_group(&groups[g]); }
             }
             MenuCmd::JumpBrowser(exe, action) => super::jump_list::launch_browser(&exe, action),
-            MenuCmd::JumpDestination(target) => { pins::invoke_item(&target); }
+            MenuCmd::Jump(action) => { jumplist::launch_item(&action); }
             MenuCmd::TogglePin(key) => {
                 if let Some(g) = find(&key) {
                     self.toggle_pin(&groups[g]);
@@ -757,7 +846,7 @@ impl Host {
         let kind = FlyoutKind::Windows(key.to_string());
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), hover: None, tracking: false, tray: Vec::new() };
+                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray: Vec::new() };
                 self.draw_windows_flyout(&open);
                 open.flyout.show();
                 self.replace_flyout(open);
@@ -923,7 +1012,7 @@ impl Host {
                 let hit = f.hit(x, y).map(|(h, _)| h);
                 if f.is_menu() {
                     if let Some(RowHit::Open(k)) = hit
-                        && let Some(cmd) = f.items.get(k).map(|it| it.cmd.clone())
+                        && let Some(cmd) = f.items.get(k).and_then(|it| it.cmd.clone())
                     {
                         let bar = f.bar;
                         self.close_flyout();
@@ -1052,3 +1141,4 @@ mod tests {
         assert_eq!(to_end(&running, 5), [10, 11]);
     }
 }
+

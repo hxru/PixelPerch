@@ -28,6 +28,7 @@ pub mod layout;
 pub mod lang;
 pub mod lens;
 mod jump_list;
+mod jumplist;
 pub mod numkeys;
 pub mod peek;
 mod peekbar;
@@ -1483,3 +1484,4 @@ mod tests {
         assert!(same_bars(&base, &TaskbarCfg { autohide: false, ..base.clone() }));
     }
 }
+

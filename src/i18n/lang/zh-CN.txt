@@ -681,3 +681,5 @@ Pop up when Windows' banners are off	即使 Windows 横幅已关闭也弹出
 Turn off an app's banners in Windows to see it only here	在 Windows 中关闭某个应用的横幅，即可只在这里看到它
 Support PixelPerch	支持 PixelPerch
 Disconnected	已断开
+Frequent	常用
+Pinned	已固定

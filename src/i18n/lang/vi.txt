@@ -681,3 +681,5 @@ Search on the dock	Tìm kiếm trên thanh dock
 Opens Windows' search	Mở tìm kiếm của Windows
 Support PixelPerch	Ủng hộ PixelPerch
 Disconnected	Đã ngắt kết nối
+Frequent	Thường dùng
+Pinned	Đã ghim

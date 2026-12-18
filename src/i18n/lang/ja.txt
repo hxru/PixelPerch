@@ -681,3 +681,5 @@ Pop up when Windows' banners are off	Windows のバナーがオフでもポッ�
 Turn off an app's banners in Windows to see it only here	アプリのバナーを Windows でオフにすると、ここだけに表示されます
 Support PixelPerch	PixelPerch を支援
 Disconnected	切断されました
+Frequent	よく使う
+Pinned	ピン留め済み

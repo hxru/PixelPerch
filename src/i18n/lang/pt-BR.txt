@@ -681,3 +681,5 @@ Pop up when Windows' banners are off	Mostrar mesmo com as faixas do Windows desa
 Turn off an app's banners in Windows to see it only here	Desative as faixas de um app no Windows para vê-lo só aqui
 Support PixelPerch	Apoiar o PixelPerch
 Disconnected	Desconectado
+Frequent	Frequentes
+Pinned	Fixados

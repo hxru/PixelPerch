@@ -20,7 +20,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
-use super::flyout::pop_origin;
 use super::geometry::{self, Side};
 use crate::config::{Rgba, Theme};
 use crate::layout::{RectF, RectI};
@@ -197,8 +196,6 @@ pub struct PeekOf<'a> {
     pub monitor: &'a MonitorInfo,
     pub side: Side,
     pub windows: Vec<isize>,
-    /// Springs out of its button (rather than replacing one already up).
-    pub pops: bool,
 }
 
 impl Peek {
@@ -222,10 +219,6 @@ impl Peek {
             visual.set_theme(theme)?;
             visual.resize_content(dev, w as f32, h as f32)?;
             visual.set_shape(Vector2 { x: w as f32, y: h as f32 }, Vector2 { x: 0.0, y: 0.0 }, RADIUS * s, None, 0.0, false)?;
-            if of.pops {
-                let (x, y) = pop_origin(rect, of.anchor);
-                visual.pop(Vector2 { x, y }, true)?;
-            }
             Ok(visual)
         })();
         let visual = match built {
@@ -365,3 +358,4 @@ mod tests {
         assert_eq!(hit(&c, 1.0, 1.0), None);
     }
 }
+

@@ -681,3 +681,5 @@ Search on the dock	Görev çubuğunda arama
 Opens Windows' search	Windows aramasını açar
 Support PixelPerch	PixelPerch'ü destekle
 Disconnected	Bağlantı kesildi
+Frequent	Sık kullanılanlar
+Pinned	Sabitlenenler

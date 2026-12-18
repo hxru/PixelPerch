@@ -681,3 +681,5 @@ Pop up when Windows' banners are off	Windows के बैनर बंद ह�
 Turn off an app's banners in Windows to see it only here	किसी ऐप को सिर्फ़ यहाँ देखने के लिए Windows में उसके बैनर बंद करें
 Support PixelPerch	PixelPerch का समर्थन करें
 Disconnected	डिस्कनेक्ट हुआ
+Frequent	बार-बार
+Pinned	पिन किए गए
