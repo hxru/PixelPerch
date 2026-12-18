@@ -28,7 +28,7 @@ use super::{now,Side};
 
 /// Limit GPU/temporary capture memory even for 4K monitors.
 const MAX_EDGE:i32=1920;
-pub(super) const BANDS:usize=96;
+pub(super) const BANDS:usize=160;
 pub(super) const LIFETIME_MS:u64=120_000;
 
 #[derive(Clone)]
@@ -101,13 +101,19 @@ struct Band {
     bias:f32,
 }
 fn band_count(span:f32)->usize{
-    ((span/12.0).ceil() as usize).clamp(24,BANDS).min(span.ceil() as usize).max(1)
+    // Finer sampling rounds the silhouette without adding any UI-thread redraws.
+    ((span/6.5).ceil() as usize).clamp(24,BANDS).min(span.ceil() as usize).max(1)
 }
 fn band(span:f32, i:usize, n:usize, side:Side)->Band{
     let t=i as f32/n as f32;
     let next=(i+1) as f32/n as f32;
     let near=if matches!(side,Side::Bottom|Side::Right){(t+next)*0.5}else{1.0-(t+next)*0.5};
-    Band{lo:(span*t-0.8).max(0.0),hi:(span*next+0.8).min(span),bias:near-0.5}
+    // Use a smooth spatial S-curve rather than a linear ramp. Its derivative
+    // tapers at the shoulders and at the dock end instead of making a cone.
+    // A little linear component preserves a continuous pull along the edge.
+    let smooth=near*near*(3.0-2.0*near);
+    let curved=0.10*near+0.90*smooth;
+    Band{lo:(span*t-0.8).max(0.0),hi:(span*next+0.8).min(span),bias:curved-0.5}
 }
 
 /// Static clipped view of the source, and two motion expressions. A single
@@ -127,8 +133,8 @@ fn bind_band(c:&Compositor,node:&ContainerVisual,clock:&CompositionPropertySet,
     node.SetOffset(Vector3{x:if restoring{x1}else{x0},y:if restoring{y1}else{y0},z:0.0})?;
     node.SetScale(Vector3{x:if restoring{sx}else{1.0},y:if restoring{sy}else{1.0},z:1.0})?;
     // The longitudinal interpolation is shared exactly; the perpendicular
-    // interpolation has a smooth bell-shaped lead proportional to the
-    // distance to the dock. All values remain in [0,1].
+    // interpolation has a smooth bell-shaped lead shaped by the spatial
+    // S-curve. All values remain in [0,1].
     let cross="Clamp(g.phase + 3.0*g.phase*(1.0-g.phase)*b,0.0,1.0)";
     let (px,py)=if vertical{("g.phase",cross)}else{(cross,"g.phase")};
     let pos=c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
@@ -260,6 +266,17 @@ mod tests {
                     assert!(a.hi>a.lo && b.hi>b.lo);
                 }
             }
+        }
+    }
+    #[test]
+    fn silhouette_bends_instead_of_forming_straight_sides(){
+        let n=band_count(1080.0);
+        assert!(n>=140 && n<=BANDS);
+        let delta=|i:usize|band(1080.0,i+1,n,Side::Bottom).bias-band(1080.0,i,n,Side::Bottom).bias;
+        assert!(delta(n/2)>delta(0)*3.0);
+        assert!(delta(n/2)>delta(n-2)*3.0);
+        for i in 0..n-1{
+            assert!(delta(i)>0.0);
         }
     }
     #[test]
