@@ -99,8 +99,24 @@ fn covered_by_displays(r:RectI,displays:&[RectI])->bool {
     }
     false
 }
+/// Get the visible rectangular part of the source in physical pixels.
+/// The saved image is cropped to this part at capture time. This preserves
+/// the original onscreen geometry without pulling hidden portions of the
+/// window onto the displays during the deformation.
+fn visible_genie_bounds(r:RectI,displays:&[RectI])->Option<RectI>{
+    if r.width()<=0 || r.height()<=0{return None;}
+    let visible=displays.iter().map(|m|RectI{
+        left:r.left.max(m.left),top:r.top.max(m.top),
+        right:r.right.min(m.right),bottom:r.bottom.min(m.bottom),
+    }).filter(|i|i.width()>0 && i.height()>0).reduce(|a,b|a.union(&b))?;
+    // A non-rectangular visible area (such as an L around an offset
+    // portrait monitor) would need a source mask to avoid revealing
+    // pixels the user cannot see. Continue to use the native fallback.
+    covered_by_displays(visible,displays).then_some(visible)
+}
 /// Support windows on one screen or spanning adjacent screens without
-/// moving them. Reject offscreen rectangles and oversized GPU frames.
+/// moving them. The supplied source is already clipped for Genie; other
+/// effects retain their complete-window requirement.
 fn valid_transition_frame(from:RectI,to:RectI,source_displays:&[RectI],dock_monitor:RectI)->Option<RectI>{
     if !covered_by_displays(from,source_displays)||!inside(to,dock_monitor){return None;}
     let frame=from.union(&to);
@@ -405,6 +421,19 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         else if cfg.window_effect==WindowEffect::Genie{
             crate::monitors::enumerate().into_iter().map(|m|m.rect).collect()
         }else{vec![monitor]};
+    let from=if cfg.window_effect==WindowEffect::Genie{
+        let Some(visible)=visible_genie_bounds(from,&source_displays)else{
+            crate::log::debug("genie: no rectangular visible window area; using Windows");
+            return false;
+        };
+        // Cached snapshots already have their precise visible bounds. If
+        // the desktop changed, don't stretch their pixels to a new crop.
+        if restoring && visible!=from{
+            crate::log::debug("genie: remembered visible bounds changed; using Windows");
+            return false;
+        }
+        visible
+    }else{from};
     let to=target_icon(anchor);
     let Some(frame)=valid_transition_frame(from,to,&source_displays,monitor)else{
         crate::log::debug("window effect: invalid monitor transition bounds; using Windows");
@@ -494,6 +523,46 @@ mod tests{
         assert_eq!(valid_transition_frame(span,dock,&[left,main],main),
             Some(span.union(&dock)));
         assert!(covered_by_displays(span,&[main,left]));
+    }
+    #[test]
+    fn genie_crops_partly_offscreen_windows_on_each_edge(){
+        let screen=RectI{left:0,top:0,right:1920,bottom:1080};
+        let dock=RectI{left:900,top:1020,right:940,bottom:1060};
+        for (raw,expected) in [
+            (RectI{left:-500,top:100,right:700,bottom:800},
+                RectI{left:0,top:100,right:700,bottom:800}),
+            (RectI{left:1500,top:100,right:2600,bottom:850},
+                RectI{left:1500,top:100,right:1920,bottom:850}),
+            (RectI{left:100,top:-300,right:900,bottom:500},
+                RectI{left:100,top:0,right:900,bottom:500}),
+            (RectI{left:300,top:700,right:1000,bottom:1400},
+                RectI{left:300,top:700,right:1000,bottom:1080}),
+        ]{
+            assert_eq!(visible_genie_bounds(raw,&[screen]),Some(expected));
+            assert_eq!(valid_transition_frame(expected,dock,&[screen],screen),Some(expected.union(&dock)));
+            // Non-Genie effects still reject the original offscreen rect.
+            assert!(valid_transition_frame(raw,dock,&[screen],screen).is_none());
+        }
+        let hidden=RectI{left:-900,top:100,right:-100,bottom:800};
+        assert!(visible_genie_bounds(hidden,&[screen]).is_none());
+        let on_screen=RectI{left:50,top:80,right:1500,bottom:900};
+        assert_eq!(visible_genie_bounds(on_screen,&[screen]),Some(on_screen));
+    }
+    #[test]
+    fn genie_crops_negative_coordinates_and_preserves_connected_display_seam(){
+        let main=RectI{left:0,top:0,right:1920,bottom:1080};
+        let left=RectI{left:-1080,top:-400,right:0,bottom:1520};
+        let raw=RectI{left:-1450,top:200,right:600,bottom:900};
+        let visible=RectI{left:-1080,..raw};
+        assert_eq!(visible_genie_bounds(raw,&[main,left]),Some(visible));
+        assert_eq!(visible_genie_bounds(raw,&[left,main]),Some(visible));
+        // A source spanning the unoccupied desktop gap is not a rectangle.
+        let gap=RectI{top:-150,..raw};
+        assert!(visible_genie_bounds(gap,&[main,left]).is_none());
+        // A window partly outside only the portrait monitor still works.
+        let portrait=RectI{left:-1500,top:-600,right:-200,bottom:850};
+        assert_eq!(visible_genie_bounds(portrait,&[main,left]),
+            Some(RectI{left:-1080,top:-400,..portrait}));
     }
     #[test]
     fn strips_start_and_end_at_exact_rectangles_on_all_edges(){
