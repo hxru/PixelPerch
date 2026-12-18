@@ -875,6 +875,7 @@ impl Host {
     }
 
     fn tick(&mut self) {
+        window_fx::prune();
         // Explorer may have taken its strip back without a word.
         self.keep_space();
         self.battery = crate::controls::system::battery();
@@ -1492,4 +1493,3 @@ mod tests {
         assert!(same_bars(&base, &TaskbarCfg { autohide: false, ..base.clone() }));
     }
 }
-

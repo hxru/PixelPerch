@@ -1,11 +1,12 @@
-//! Experimental, opt-in dock-click window transitions. DWM owns the live
-//! window pictures; no screenshot bytes, global hooks or system animation
-//! preferences are changed. Every attempted transition can fall back to the
-//! ordinary activate/minimise path.
+//! Experimental, opt-in dock-click window transitions. Genie is drawn on
+//! one composition surface with a temporary window-only image; Scale and
+//! Fade & Scale retain DWM thumbnails. No global animation setting changes.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Once;
+use std::time::Instant;
+mod genie;
 use windows::Foundation::Numerics::Vector2;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -35,19 +36,21 @@ use super::{geometry::Side, winwatch};
 const CLASS:PCWSTR=w!("PixelPerchWindowEffect");
 const TIMER:usize=1;
 const FRAME_MS:u32=16;
-const STRIPS:usize=16;
+#[cfg(test)]
+const STRIPS:usize=genie::BANDS;
 const REMEMBERED:usize=32;
 
-#[derive(Clone,Copy)]
+#[derive(Clone)]
 struct Location {
     hwnd:isize,
     pid:u32,
     rect:RectI,
+    picture:Option<genie::Snapshot>,
 }
 
 thread_local! {
     static ACTIVE:RefCell<Option<Motion>>=const{RefCell::new(None)};
-    // Geometry only. Never retain window pixels or content.
+    // Geometry and at most two short-lived GPU window images, never on disk.
     static LOCATIONS:RefCell<VecDeque<Location>>=const{RefCell::new(VecDeque::new())};
 }
 
@@ -117,36 +120,34 @@ struct Overlay {
     thumbs:Vec<Thumb>,
     frame:RectI,
     source_size:(i32,i32),
+    genie:Option<genie::Surface>,
 }
 impl Overlay {
-    fn open(dev:&RenderDevice,source:HWND,frame:RectI,side:Side,effect:WindowEffect)->Option<Self>{
+    fn open(dev:&RenderDevice,source:HWND,frame:RectI,effect:WindowEffect,picture:Option<genie::Snapshot>)->Option<Self>{
         register();
         let instance=unsafe{GetModuleHandleW(None)}.ok()?;
         let ex=WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_NOREDIRECTIONBITMAP;
         let hwnd=unsafe{
             CreateWindowExW(ex,CLASS,w!(""),WS_POPUP,frame.left,frame.top,frame.width(),frame.height(),None,None,Some(instance.into()),None)
         }.ok()?;
-        let mut o=Self{hwnd,target:None,thumbs:Vec::new(),frame,source_size:(0,0)};
+        let mut o=Self{hwnd,target:None,thumbs:Vec::new(),frame,source_size:(0,0),genie:None};
         // A transparent composition target beneath DWM's pictures, as in the
         // regular window-preview renderer. No glass or opaque backdrop.
         let interop:ICompositorDesktopInterop=dev.compositor.cast().ok()?;
-        let target=unsafe{interop.CreateDesktopWindowTarget(hwnd,false)}.ok()?;
+        let target=unsafe{interop.CreateDesktopWindowTarget(hwnd,effect==WindowEffect::Genie)}.ok()?;
         let root=dev.compositor.CreateContainerVisual().ok()?;
         root.SetRelativeSizeAdjustment(Vector2{x:1.0,y:1.0}).ok()?;
         target.SetRoot(&root).ok()?;
         o.target=Some(target);
+        if effect==WindowEffect::Genie {
+            o.genie=Some(genie::Surface::new(dev,&root,frame,picture?)?);
+            return Some(o);
+        }
         let first=Thumb(unsafe{DwmRegisterThumbnail(hwnd,source)}.ok()?);
         let size=unsafe{DwmQueryThumbnailSourceSize(first.0)}.ok()?;
         if size.cx<1 || size.cy<1 {return None;}
         o.source_size=(size.cx,size.cy);
         o.thumbs.push(first);
-        let span=if side.is_vertical(){size.cx}else{size.cy};
-        let n=if effect==WindowEffect::Genie {STRIPS.min(span as usize)} else {1};
-        // If the compositor doesn't allow multiple cropped pictures, leave
-        // the source window alone. The caller does the native action.
-        for _ in 1..n {
-            o.thumbs.push(Thumb(unsafe{DwmRegisterThumbnail(hwnd,source)}.ok()?));
-        }
         Some(o)
     }
     fn frame(&self,from:RectI,to:RectI,side:Side,effect:WindowEffect,t:f32)->bool{
@@ -155,6 +156,7 @@ impl Overlay {
             WindowEffect::FadeScale=>(255.0*(1.0-ease(t))).round() as u8,
             _=> (255.0*(1.0-0.65*ease(((t-0.82)/0.18).clamp(0.0,1.0)))).round() as u8,
         };
+        if let Some(g)=&self.genie{return g.frame(self.frame,from,to,side,t,opacity);}
         for (i,thumb) in self.thumbs.iter().enumerate(){
             let r=strip_destination(from,to,side,effect,i,n,t);
             let visible=r.width()>0 && r.height()>0 && opacity>0;
@@ -180,6 +182,7 @@ impl Overlay {
 impl Drop for Overlay {
     fn drop(&mut self){
         self.thumbs.clear();
+        self.genie.take();
         self.target.take();
         unsafe{let _=KillTimer(Some(self.hwnd),TIMER);let _=DestroyWindow(self.hwnd);}
     }
@@ -194,7 +197,7 @@ struct Motion {
     side:Side,
     effect:WindowEffect,
     restoring:bool,
-    start:u64,
+    start:Instant,
     duration:u64,
 }
 
@@ -205,10 +208,10 @@ impl Motion {
         // If Windows or the app changed the state in the meantime, do not
         // force a stale transition over the user.
         if !unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){return false;}
-        let p=(now().saturating_sub(self.start) as f32/self.duration as f32).clamp(0.0,1.0);
+        let p=(self.start.elapsed().as_secs_f32()*1000.0/self.duration as f32).clamp(0.0,1.0);
         if p>=1.0{return false;}
         let ok=self.overlay.frame(self.from,self.to,self.side,self.effect,if self.restoring{1.0-p}else{p});
-        if !ok{crate::log::debug("window effect: DWM frame failed; finishing with native action");}
+        if !ok{crate::log::debug("window effect: renderer frame failed; finishing with native action");}
         ok
     }
     fn finish(self){
@@ -226,7 +229,20 @@ pub fn finish(){
 }
 /// A window brought forward by the user outside the dock no longer has a
 /// reliable saved minimisation rectangle.
+pub fn prune(){
+    LOCATIONS.with(|c|{
+        let mut c=c.borrow_mut();
+        let mut count=0;
+        for r in c.iter_mut().rev(){
+            if let Some(p)=&r.picture {
+                if p.expired() || count>=2 {r.picture=None;}
+                else {count+=1;}
+            }
+        }
+    });
+}
 pub fn forget_restored(h:isize){
+    prune();
     if !unsafe{IsIconic(HWND(h as *mut _))}.as_bool(){
         LOCATIONS.with(|c|c.borrow_mut().retain(|r|r.hwnd!=h));
     }
@@ -267,15 +283,17 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
 /// Restore requires a location from a successful same-monitor minimise.
 pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,restoring:bool)->bool{
     finish();
+    prune();
     if !cfg.window_animations || cfg.window_effect==WindowEffect::Default ||
         (restoring && !cfg.window_animate_restore) || !crate::ui::hover::animations_on(){return false;}
     let hwnd=HWND(h as *mut _);
     let pid=process(hwnd);
     if pid==0 || unsafe{IsIconic(hwnd)}.as_bool()!=restoring || !unsafe{IsWindowVisible(hwnd)}.as_bool(){return false;}
     if !inside(anchor,monitor){return false;}
-    let from=if restoring{
-        LOCATIONS.with(|c|c.borrow().iter().rev().find(|r|r.hwnd==h && r.pid==pid).map(|r|r.rect))
-    }else{bounds(hwnd)};
+    let saved=if restoring{
+        LOCATIONS.with(|c|c.borrow().iter().rev().find(|r|r.hwnd==h && r.pid==pid).cloned())
+    }else{None};
+    let from=if restoring{saved.as_ref().map(|r|r.rect)}else{bounds(hwnd)};
     let Some(from)=from else{
         crate::log::debug("window effect: no remembered restore bounds; using Windows");
         return false;
@@ -289,23 +307,32 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     let from=intersect(from,monitor);
     let to=target_icon(anchor);
     let frame=from.union(&to);
-    let Some(overlay)=Overlay::open(dev,hwnd,frame,side,cfg.window_effect)else{
-        crate::log::debug("window effect: thumbnail setup failed; using Windows");
+    let picture=if cfg.window_effect==WindowEffect::Genie{
+        let p=if restoring{saved.and_then(|r|r.picture).filter(|p|!p.expired())}else{genie::capture(dev,hwnd,from)};
+        if p.is_none(){
+            crate::log::debug("window effect: no usable window image; using native animation");
+            return false;
+        }
+        p
+    }else{None};
+    let Some(overlay)=Overlay::open(dev,hwnd,frame,cfg.window_effect,picture.clone())else{
+        crate::log::debug("window effect: renderer setup failed; using Windows");
         return false;
     };
     if !overlay.frame(from,to,side,cfg.window_effect,if restoring{1.0}else{0.0}) || !overlay.show(){
         crate::log::debug("window effect: initial frame failed; using Windows");
         return false;
     }
-    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:now(),duration:cfg.window_animation_ms.clamp(150,800) as u64};
+    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration:cfg.window_animation_ms.clamp(150,800) as u64};
     ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
     if !restoring{
         LOCATIONS.with(|c|{
             let mut c=c.borrow_mut();
             c.retain(|r|r.hwnd!=h);
-            c.push_back(Location{hwnd:h,pid,rect:from});
+            c.push_back(Location{hwnd:h,pid,rect:from,picture});
             while c.len()>REMEMBERED{c.pop_front();}
         });
+        prune();
         winwatch::minimize(h);
     }
     true
@@ -332,6 +359,23 @@ mod tests{
         let rows:Vec<_>=(0..STRIPS).map(|i|strip_destination(from,to,Side::Bottom,WindowEffect::Genie,i,STRIPS,0.5)).collect();
         assert!(rows.windows(2).all(|pair|pair[0].bottom==pair[1].top));
         assert!(rows[0].width()>rows[STRIPS-1].width());
+    }
+    #[test]
+    fn genie_bands_have_no_gaps_in_either_axis(){
+        let from=RectI{left:-823,top:23,right:801,bottom:941};
+        let to=RectI{left:100,top:960,right:141,bottom:1001};
+        for side in [Side::Bottom,Side::Top,Side::Left,Side::Right]{
+            for t in [0.0,0.125,0.5,0.75,0.9,1.0]{
+                for i in 0..STRIPS-1{
+                    let a=strip_destination(from,to,side,WindowEffect::Genie,i,STRIPS,t);
+                    let b=strip_destination(from,to,side,WindowEffect::Genie,i+1,STRIPS,t);
+                    let sa=strip_source(1624,918,side,i,STRIPS);
+                    let sb=strip_source(1624,918,side,i+1,STRIPS);
+                    if side.is_vertical(){assert_eq!(a.right,b.left);assert_eq!(sa.right,sb.left);}
+                    else {assert_eq!(a.bottom,b.top);assert_eq!(sa.bottom,sb.top);}
+                }
+            }
+        }
     }
     #[test]
     fn scale_uses_the_whole_rectangle_and_no_stagger(){
