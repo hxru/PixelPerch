@@ -664,7 +664,7 @@ impl Host {
                 return;
             }
         }
-        let last = self.last_close.as_ref().filter(|(_, b, _)| *b == i).map(|(k, _, t)| (k, *t));
+        let last = self.last_close.as_ref().map(|(k, t)| (k, *t));
         if !flyout::should_reopen(last, &kind, now_ms()) {
             return;
         }
