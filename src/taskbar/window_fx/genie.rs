@@ -37,15 +37,65 @@ pub(super) struct Snapshot {
     w:i32,
     h:i32,
     made:u64,
+    regions:Vec<RectI>,
 }
 impl Snapshot {
     pub(super) fn expired(&self)->bool{now().saturating_sub(self.made)>LIFETIME_MS}
+    pub(super) fn matches_regions(&self,regions:&[RectI])->bool{self.regions.as_slice()==regions}
+}
+
+/// Map one physical source edge to its pixel in the downscaled snapshot.
+/// Round shared boundaries identically, so adjacent monitors cannot cause
+/// an extra one-pixel transparent seam.
+fn scaled_edge(edge:i32,origin:i32,span:i32,pixels:i32)->usize{
+    let offset=(edge as i64-origin as i64).clamp(0,span as i64);
+    ((offset*pixels as i64+span as i64/2)/span as i64) as usize
+}
+
+/// Convert the opaque window-only capture to premultiplied BGRA, keeping
+/// only pixels belonging to a connected monitor. Off-desktop pixels must
+/// have zero RGB as well as zero alpha; otherwise blending during the
+/// deformation can expose a fringe. Reject a blank visible image, just as
+/// for the original rectangular capture.
+fn mask_visible_pixels(px:&mut [u8],w:i32,h:i32,from:RectI,regions:&[RectI])->bool{
+    let sw=from.width();let sh=from.height();
+    if w<1 || h<1 || sw<1 || sh<1 || regions.is_empty() || px.len()!=w as usize*h as usize*4{return false;}
+    if regions.len()==1 && regions[0]==from {
+        // Keep the usual rectangular window's fast path unchanged.
+        let first=[px[0],px[1],px[2]];
+        if px.chunks_exact(4).all(|p|p[..3]==first[..]){return false;}
+        for p in px.chunks_exact_mut(4){p[3]=255;}
+        return true;
+    }
+    // GDI does not provide usable alpha. Build an exact visible mask once
+    // in the existing pixel buffer, not as additional compositor visuals.
+    for p in px.chunks_exact_mut(4){p[3]=0;}
+    for r in regions {
+        let x0=scaled_edge(r.left,from.left,sw,w);
+        let x1=scaled_edge(r.right,from.left,sw,w);
+        let y0=scaled_edge(r.top,from.top,sh,h);
+        let y1=scaled_edge(r.bottom,from.top,sh,h);
+        if x1<=x0 || y1<=y0{continue;}
+        for y in y0..y1 {
+            let row=y*w as usize*4;
+            for p in px[row+x0*4..row+x1*4].chunks_exact_mut(4){p[3]=255;}
+        }
+    }
+    let mut first:Option<[u8;3]>=None;
+    let mut distinct=false;
+    for p in px.chunks_exact_mut(4) {
+        if p[3]==0{p.fill(0);continue;}
+        let rgb=[p[0],p[1],p[2]];
+        if let Some(previous)=first {distinct|=previous!=rgb;}
+        else {first=Some(rgb);}
+    }
+    distinct
 }
 
 /// Capture just the foreground window's own DC in RAM, not the desktop.
 /// Do not try PrintWindow (which can block on a hung foreign window) or
 /// capture other windows when the source is unavailable. Nothing is saved.
-pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,from:RectI)->Option<Snapshot>{
+pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,from:RectI,regions:&[RectI])->Option<Snapshot>{
     if unsafe{GetForegroundWindow()}!=hwnd{return None;}
     let mut outer=RECT::default();
     unsafe{GetWindowRect(hwnd,&mut outer)}.ok()?;
@@ -80,14 +130,11 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,from:RectI)->Option<Snapshot>{
         ReleaseDC(Some(hwnd),source);
         copied.ok()?
     };
-    // Some protected/GPU windows provide a solid blank DC. Never animate it
-    // or attempt a desktop capture to work around that.
-    let first=[px[0],px[1],px[2]];
-    // Inspect every pixel; tiny title text may be the only visible content.
-    if px.chunks_exact(4).all(|p|p[..3]==first[..]){return None;}
-    for p in px.chunks_exact_mut(4){p[3]=255;}
+    // Blank/protected captures are rejected based only on visible pixels.
+    // The rest is zeroed before upload to GPU, including monitor gaps.
+    if !mask_visible_pixels(&mut px,w,h,from,regions){return None;}
     let bitmap=upload_pbgra(dev,w as u32,h as u32,&px).ok()?;
-    Some(Snapshot{bitmap,w,h,made:now()})
+    Some(Snapshot{bitmap,w,h,made:now(),regions:regions.to_vec()})
 }
 
 /// Geometry for a clipped view of the full window image. Adjacent clips
@@ -252,6 +299,43 @@ impl Drop for Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uneven_monitors_make_only_the_gap_transparent(){
+        let from=RectI{left:-4,top:2,right:4,bottom:8};
+        let regions=[
+            RectI{right:0,bottom:5,..from},RectI{left:0,..from},
+        ];
+        // Downscaled from 8x6 source to 4x3 texture.
+        let mut px=vec![12u8;4*3*4];
+        px[0]=55;
+        assert!(mask_visible_pixels(&mut px,4,3,from,&regions));
+        for y in 0..3 {
+            for x in 0..4 {
+                let p=&px[(y*4+x)*4..(y*4+x+1)*4];
+                if y==2 && x<2{assert_eq!(p,&[0,0,0,0]);}
+                else{assert_eq!(p[3],255);}
+            }
+        }
+        assert_eq!(scaled_edge(0,-4,8,4),2);
+    }
+    #[test]
+    fn hidden_pixels_cannot_make_a_blank_visible_capture_usable(){
+        let from=RectI{left:0,top:0,right:4,bottom:4};
+        let regions=[RectI{right:2,..from}];
+        let mut px=vec![17u8;4*4*4];
+        // Only an off-display pixel differs.
+        px[(3*4+3)*4]=91;
+        assert!(!mask_visible_pixels(&mut px,4,4,from,&regions));
+        assert_eq!(&px[(3*4+3)*4..(3*4+4)*4],&[0,0,0,0]);
+    }
+    #[test]
+    fn rectangular_capture_still_uses_opaque_pixels(){
+        let from=RectI{left:0,top:0,right:2,bottom:2};
+        let mut px=vec![2u8;2*2*4];
+        px[0]=3;
+        assert!(mask_visible_pixels(&mut px,2,2,from,&[from]));
+        assert!(px.chunks_exact(4).all(|p|p[3]==255));
+    }
     #[test]
     fn adjacent_view_clips_overlap_but_never_exceed_the_source(){
         for span in [2.0,50.0,720.0,1920.0,3840.0]{
