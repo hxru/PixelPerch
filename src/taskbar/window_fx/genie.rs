@@ -1,13 +1,18 @@
-//! A single temporary window image, redrawn on one composition surface.
-//! Every band is part of the same BeginDraw/EndDraw transaction, so the
-//! compositor cannot expose the DWM strip updates one by one.
+//! Genie: upload one window image, then compose clipped views of it.
+//! All views follow one animated compositor property. No application timer
+//! redraws the image or pushes band positions during playback.
 
-use windows::Foundation::Numerics::Vector2;
-use windows::UI::Composition::{CompositionDrawingSurface, CompositionStretch, ContainerVisual, SpriteVisual};
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+use windows::Foundation::{TimeSpan,TypedEventHandler};
+use windows::Foundation::Numerics::{Vector2,Vector3};
+use windows::core::{HSTRING,Result};
+use windows::UI::Composition::{
+    CompositionBatchTypes, CompositionDrawingSurface, CompositionPropertySet,
+    CompositionScopedBatch, CompositionStretch, Compositor, ContainerVisual,
+};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED,D2D1_INTERPOLATION_MODE_LINEAR,ID2D1Bitmap1};
+use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_LINEAR,ID2D1Bitmap1};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetWindowDC, ReleaseDC, SRCCOPY,
@@ -15,11 +20,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowRect};
 
-use crate::config::{Theme,WindowEffect};
+use crate::config::Theme;
 use crate::layout::RectI;
 use crate::render::{device::RenderDevice,image::upload_pbgra};
 use crate::ui::painter::{TextCache,draw_on};
-use super::{local,now,strip_destination,strip_source,Side};
+use super::{now,Side};
 
 /// Limit GPU/temporary capture memory even for 4K monitors.
 const MAX_EDGE:i32=1920;
@@ -85,43 +90,188 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,from:RectI)->Option<Snapshot>{
     Some(Snapshot{bitmap,w,h,made:now()})
 }
 
+/// Geometry for a clipped view of the full window image. Adjacent clips
+/// overlap slightly in source pixels to avoid a transparent sampling seam.
+/// Every view scales along the slicing axis by the same amount, while the
+/// perpendicular taper arrives earlier at the end nearest the dock.
+#[derive(Clone, Copy, Debug)]
+struct Band {
+    lo:f32,
+    hi:f32,
+    bias:f32,
+}
+fn band_count(span:f32)->usize{
+    ((span/12.0).ceil() as usize).clamp(24,BANDS).min(span.ceil() as usize).max(1)
+}
+fn band(span:f32, i:usize, n:usize, side:Side)->Band{
+    let t=i as f32/n as f32;
+    let next=(i+1) as f32/n as f32;
+    let near=if matches!(side,Side::Bottom|Side::Right){(t+next)*0.5}else{1.0-(t+next)*0.5};
+    Band{lo:(span*t-0.8).max(0.0),hi:(span*next+0.8).min(span),bias:near-0.5}
+}
+
+/// Static clipped view of the source, and two motion expressions. A single
+/// eased scalar on the compositor drives the entire deformation so a late
+/// dock/UI-thread tick cannot present a mixture of different frame times.
+fn bind_band(c:&Compositor,node:&ContainerVisual,clock:&CompositionPropertySet,
+    band:Band,from:RectI,to:RectI,origin:RectI,side:Side,restoring:bool)->Result<()>{
+    let vertical=side.is_vertical();
+    let (w,h)=(from.width() as f32,from.height() as f32);
+    let (tw,th)=(to.width() as f32,to.height() as f32);
+    let (sx,sy)=(tw/w,th/h);
+    let (mut x0,mut y0)=((from.left-origin.left) as f32,(from.top-origin.top) as f32);
+    let (mut x1,mut y1)=((to.left-origin.left) as f32,(to.top-origin.top) as f32);
+    if vertical {x0+=band.lo;x1+=band.lo*sx;}else{y0+=band.lo;y1+=band.lo*sy;}
+    // Establish the initial geometry even before the expression has been
+    // evaluated by the compositor.
+    node.SetOffset(Vector3{x:if restoring{x1}else{x0},y:if restoring{y1}else{y0},z:0.0})?;
+    node.SetScale(Vector3{x:if restoring{sx}else{1.0},y:if restoring{sy}else{1.0},z:1.0})?;
+    // The longitudinal interpolation is shared exactly; the perpendicular
+    // interpolation has a smooth bell-shaped lead proportional to the
+    // distance to the dock. All values remain in [0,1].
+    let cross="Clamp(g.phase + 3.0*g.phase*(1.0-g.phase)*b,0.0,1.0)";
+    let (px,py)=if vertical{("g.phase",cross)}else{(cross,"g.phase")};
+    let pos=c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
+        "Vector3(x0 + dx*{px}, y0 + dy*{py}, 0.0)"
+    )))?;
+    pos.SetReferenceParameter(&HSTRING::from("g"),clock)?;
+    for (k,v) in [("x0",x0),("y0",y0),("dx",x1-x0),("dy",y1-y0),("b",band.bias)]{
+        pos.SetScalarParameter(&HSTRING::from(k),v)?;
+    }
+    node.StartAnimation(&HSTRING::from("Offset"),&pos)?;
+    let scale=c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!(
+        "Vector3(1.0 + rx*{px}, 1.0 + ry*{py}, 1.0)"
+    )))?;
+    scale.SetReferenceParameter(&HSTRING::from("g"),clock)?;
+    for (k,v) in [("rx",sx-1.0),("ry",sy-1.0),("b",band.bias)]{
+        scale.SetScalarParameter(&HSTRING::from(k),v)?;
+    }
+    node.StartAnimation(&HSTRING::from("Scale"),&scale)?;
+    Ok(())
+}
+
 pub(super) struct Surface {
-    surface:CompositionDrawingSurface,
-    sprite:SpriteVisual,
-    dwrite:IDWriteFactory,
-    cache:TextCache,
-    theme:Theme,
-    picture:Snapshot,
+    _texture:CompositionDrawingSurface,
+    group:ContainerVisual,
+    compositor:Compositor,
+    clock:CompositionPropertySet,
+    completed:Arc<AtomicBool>,
+    batch:Option<CompositionScopedBatch>,
 }
 impl Surface {
-    pub(super) fn new(dev:&RenderDevice,root:&ContainerVisual,frame:RectI,picture:Snapshot)->Option<Self>{
-        let surface=dev.create_surface(frame.width() as f32,frame.height() as f32).ok()?;
-        let brush=dev.compositor.CreateSurfaceBrushWithSurface(&surface).ok()?;
-        brush.SetStretch(CompositionStretch::None).ok()?;
-        brush.SetHorizontalAlignmentRatio(0.0).ok()?;
-        brush.SetVerticalAlignmentRatio(0.0).ok()?;
-        let sprite=dev.compositor.CreateSpriteVisual().ok()?;
-        sprite.SetSize(Vector2{x:frame.width() as f32,y:frame.height() as f32}).ok()?;
-        sprite.SetBrush(&brush).ok()?;
-        root.Children().ok()?.InsertAtTop(&sprite).ok()?;
-        Some(Self{surface,sprite,dwrite:dev.dwrite.clone(),cache:TextCache::default(),theme:Theme::default(),picture})
+    pub(super) fn new(dev:&RenderDevice,root:&ContainerVisual,origin:RectI,
+        picture:Snapshot,from:RectI,to:RectI,side:Side,restoring:bool)->Option<Self>{
+        let c=&dev.compositor;
+        // Exactly one bitmap copy/upload, at the original cached resolution.
+        let texture=dev.create_surface(picture.w as f32,picture.h as f32).ok()?;
+        let cache=TextCache::default();
+        let theme=Theme::default();
+        let rect=D2D_RECT_F{left:0.0,top:0.0,right:picture.w as f32,bottom:picture.h as f32};
+        draw_on(&texture,&dev.dwrite,&cache,&theme,1.0,|p|unsafe{
+            let _=p.ctx.DrawBitmap(&picture.bitmap,Some(&rect),1.0,D2D1_INTERPOLATION_MODE_LINEAR,None,None);
+        }).ok()?;
+        // Each sprite shows the same full image; a clipped parent selects
+        // its own band without making separate textures or DWM thumbnails.
+        let brush=c.CreateSurfaceBrushWithSurface(&texture).ok()?;
+        brush.SetStretch(CompositionStretch::Fill).ok()?;
+        let group=c.CreateContainerVisual().ok()?;
+        let clock=c.CreatePropertySet().ok()?;
+        clock.InsertScalar(&HSTRING::from("phase"),if restoring{1.0}else{0.0}).ok()?;
+        group.SetSize(Vector2{x:origin.width() as f32,y:origin.height() as f32}).ok()?;
+        root.Children().ok()?.InsertAtTop(&group).ok()?;
+        let size=Vector2{x:from.width() as f32,y:from.height() as f32};
+        let vertical=side.is_vertical();
+        let span=if vertical{size.x}else{size.y};
+        let n=band_count(span);
+        for i in 0..n {
+            let band=band(span,i,n,side);
+            let node=c.CreateContainerVisual().ok()?;
+            let band_size=if vertical{Vector2{x:band.hi-band.lo,y:size.y}}
+                else{Vector2{x:size.x,y:band.hi-band.lo}};
+            node.SetSize(band_size).ok()?;
+            node.SetClip(&c.CreateInsetClip().ok()?).ok()?;
+            let image=c.CreateSpriteVisual().ok()?;
+            image.SetSize(size).ok()?;
+            image.SetBrush(&brush).ok()?;
+            image.SetOffset(if vertical{Vector3{x:-band.lo,y:0.0,z:0.0}}
+                else{Vector3{x:0.0,y:-band.lo,z:0.0}}).ok()?;
+            node.Children().ok()?.InsertAtTop(&image).ok()?;
+            bind_band(c,&node,&clock,band,from,to,origin,side,restoring).ok()?;
+            group.Children().ok()?.InsertAtTop(&node).ok()?;
+        }
+        // Fade only near the dock, using the exact same clock.
+        group.SetOpacity(if restoring{0.0}else{1.0}).ok()?;
+        let opacity=c.CreateExpressionAnimationWithExpression(&HSTRING::from("Clamp((1.0-g.phase)*6.0,0.0,1.0)")).ok()?;
+        opacity.SetReferenceParameter(&HSTRING::from("g"),&clock).ok()?;
+        group.StartAnimation(&HSTRING::from("Opacity"),&opacity).ok()?;
+        Some(Self{_texture:texture,group,compositor:c.clone(),clock,completed:Arc::new(AtomicBool::new(false)),batch:None})
     }
-    pub(super) fn frame(&self,origin:RectI,from:RectI,to:RectI,side:Side,t:f32,opacity:u8)->bool{
-        let src_span=if side.is_vertical(){self.picture.w}else{self.picture.h};
-        let n=BANDS.min(src_span as usize).max(1);
-        let to_f=|r:RECT|D2D_RECT_F{left:r.left as f32,top:r.top as f32,right:r.right as f32,bottom:r.bottom as f32};
-        let result=draw_on(&self.surface,&self.dwrite,&self.cache,&self.theme,1.0,|p|{
-            unsafe{p.ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);}
-            // Source/destination share contiguous integer boundaries, with
-            // no per-band alpha or antialias seams.
-            for i in 0..n {
-                let r=strip_destination(from,to,side,WindowEffect::Genie,i,n,t);
-                if r.width()<=0||r.height()<=0{continue;}
-                let dest=to_f(local(r,origin));
-                let src=to_f(strip_source(self.picture.w,self.picture.h,side,i,n));
-                unsafe{let _=p.ctx.DrawBitmap(&self.picture.bitmap,Some(&dest),1.0,D2D1_INTERPOLATION_MODE_LINEAR,Some(&src),None);}
+    pub(super) fn start(&mut self,duration:u64,restoring:bool)->bool{
+        self.start_impl(duration,restoring).is_ok()
+    }
+    fn start_impl(&mut self,duration:u64,restoring:bool)->Result<()>{
+        let c=&self.compositor;
+        let a=c.CreateScalarKeyFrameAnimation()?;
+        let start=if restoring{1.0}else{0.0};
+        a.InsertKeyFrame(0.0,start)?;
+        let easing=c.CreateCubicBezierEasingFunction(Vector2{x:0.38,y:0.0},Vector2{x:0.62,y:1.0})?;
+        a.InsertKeyFrameWithEasingFunction(1.0,1.0-start,&easing)?;
+        a.SetDuration(TimeSpan{duration:duration as i64*10_000})?;
+        let batch=c.CreateScopedBatch(CompositionBatchTypes::Animation)?;
+        let completed=self.completed.clone();
+        let registered=batch.Completed(&TypedEventHandler::new(move |_,_|{
+            completed.store(true,Ordering::Release);
+            Ok(())
+        }));
+        let started=if registered.is_ok(){self.clock.StartAnimation(&HSTRING::from("phase"),&a)}else{Err(windows::core::Error::empty())};
+        let ended=batch.End();
+        registered?;
+        started?;
+        ended?;
+        self.batch=Some(batch);
+        Ok(())
+    }
+    pub(super) fn completed(&self)->bool{self.completed.load(Ordering::Acquire)}
+}
+impl Drop for Surface {
+    fn drop(&mut self){
+        // Cancel safely on rapid clicks, configuration changes, or shutdown.
+        let _=self.clock.StopAnimation(&HSTRING::from("phase"));
+        let _=self.group.Children().and_then(|children|children.RemoveAll());
+        let _=self.group.StopAnimation(&HSTRING::from("Opacity"));
+        self.batch.take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adjacent_view_clips_overlap_but_never_exceed_the_source(){
+        for span in [2.0,50.0,720.0,1920.0,3840.0]{
+            let n=band_count(span);
+            for side in [Side::Left,Side::Right,Side::Top,Side::Bottom]{
+                assert_eq!(band(span,0,n,side).lo,0.0);
+                assert_eq!(band(span,n-1,n,side).hi,span);
+                for i in 0..n-1{
+                    let a=band(span,i,n,side);
+                    let b=band(span,i+1,n,side);
+                    assert!(a.hi>=b.lo && a.lo>=0.0 && b.hi<=span);
+                    assert!(a.hi>a.lo && b.hi>b.lo);
+                }
             }
-        });
-        result.is_ok() && self.sprite.SetOpacity(opacity as f32/255.0).is_ok()
+        }
+    }
+    #[test]
+    fn taper_leads_at_the_dock_and_matches_both_endpoints(){
+        let cross=|p:f32,b:f32|(p+3.0*p*(1.0-p)*b).clamp(0.0,1.0);
+        for side in [Side::Left,Side::Right,Side::Top,Side::Bottom]{
+            let a=band(1080.0,0,80,side);
+            let b=band(1080.0,79,80,side);
+            assert_eq!(cross(0.0,a.bias),0.0);
+            assert_eq!(cross(1.0,b.bias),1.0);
+            if matches!(side,Side::Right|Side::Bottom){assert!(cross(0.5,a.bias)<cross(0.5,b.bias));}
+            else {assert!(cross(0.5,a.bias)>cross(0.5,b.bias));}
+        }
     }
 }

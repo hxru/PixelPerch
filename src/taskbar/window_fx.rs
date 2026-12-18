@@ -1,6 +1,6 @@
-//! Experimental, opt-in dock-click window transitions. Genie is drawn on
-//! one composition surface with a temporary window-only image; Scale and
-//! Fade & Scale retain DWM thumbnails. No global animation setting changes.
+//! Experimental, opt-in dock-click window transitions. Genie uses one
+//! compositor-driven animation and a temporary window-only image; Scale
+//! and Fade & Scale retain DWM thumbnails. No global setting changes.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -123,7 +123,8 @@ struct Overlay {
     genie:Option<genie::Surface>,
 }
 impl Overlay {
-    fn open(dev:&RenderDevice,source:HWND,frame:RectI,effect:WindowEffect,picture:Option<genie::Snapshot>)->Option<Self>{
+    fn open(dev:&RenderDevice,source:HWND,frame:RectI,effect:WindowEffect,picture:Option<genie::Snapshot>,
+        from:RectI,to:RectI,side:Side,restoring:bool)->Option<Self>{
         register();
         let instance=unsafe{GetModuleHandleW(None)}.ok()?;
         let ex=WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_NOREDIRECTIONBITMAP;
@@ -140,7 +141,7 @@ impl Overlay {
         target.SetRoot(&root).ok()?;
         o.target=Some(target);
         if effect==WindowEffect::Genie {
-            o.genie=Some(genie::Surface::new(dev,&root,frame,picture?)?);
+            o.genie=Some(genie::Surface::new(dev,&root,frame,picture?,from,to,side,restoring)?);
             return Some(o);
         }
         let first=Thumb(unsafe{DwmRegisterThumbnail(hwnd,source)}.ok()?);
@@ -156,7 +157,7 @@ impl Overlay {
             WindowEffect::FadeScale=>(255.0*(1.0-ease(t))).round() as u8,
             _=> (255.0*(1.0-0.65*ease(((t-0.82)/0.18).clamp(0.0,1.0)))).round() as u8,
         };
-        if let Some(g)=&self.genie{return g.frame(self.frame,from,to,side,t,opacity);}
+        if self.genie.is_some(){return true;} // Genie has its own compositor clock.
         for (i,thumb) in self.thumbs.iter().enumerate(){
             let r=strip_destination(from,to,side,effect,i,n,t);
             let visible=r.width()>0 && r.height()>0 && opacity>0;
@@ -208,6 +209,13 @@ impl Motion {
         // If Windows or the app changed the state in the meantime, do not
         // force a stale transition over the user.
         if !unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){return false;}
+        if let Some(g)=&self.overlay.genie{
+            // The timer is only a lifetime/validity watchdog. No per-frame
+            // painting or transform updates for the Genie effect.
+            let elapsed=self.start.elapsed().as_millis() as u64;
+            if elapsed>=self.duration+150{return false;}
+            return !(elapsed+16>=self.duration && g.completed());
+        }
         let p=(self.start.elapsed().as_secs_f32()*1000.0/self.duration as f32).clamp(0.0,1.0);
         if p>=1.0{return false;}
         let ok=self.overlay.frame(self.from,self.to,self.side,self.effect,if self.restoring{1.0-p}else{p});
@@ -315,7 +323,7 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         }
         p
     }else{None};
-    let Some(overlay)=Overlay::open(dev,hwnd,frame,cfg.window_effect,picture.clone())else{
+    let Some(mut overlay)=Overlay::open(dev,hwnd,frame,cfg.window_effect,picture.clone(),from,to,side,restoring)else{
         crate::log::debug("window effect: renderer setup failed; using Windows");
         return false;
     };
@@ -323,7 +331,14 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         crate::log::debug("window effect: initial frame failed; using Windows");
         return false;
     }
-    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration:cfg.window_animation_ms.clamp(150,800) as u64};
+    let duration=cfg.window_animation_ms.clamp(150,800) as u64;
+    if let Some(g)=&mut overlay.genie{
+        if !g.start(duration,restoring){
+            crate::log::debug("window effect: compositor start failed; using Windows");
+            return false;
+        }
+    }
+    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration};
     ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
     if !restoring{
         LOCATIONS.with(|c|{
