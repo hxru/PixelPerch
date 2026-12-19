@@ -373,18 +373,58 @@ impl Surface {
             bind_band(c,&node,&clock,band,from,to,origin,side,restoring).ok()?;
             group.Children().ok()?.InsertAtTop(&node).ok()?;
         }
-        // Fade only near the dock, using the exact same clock.
-        group.SetOpacity(if restoring{0.0}else{1.0}).ok()?;
-        let opacity=c.CreateExpressionAnimationWithExpression(&HSTRING::from("Clamp((1.0-g.phase)*6.0,0.0,1.0)")).ok()?;
-        opacity.SetReferenceParameter(&HSTRING::from("g"),&clock).ok()?;
-        group.StartAnimation(&HSTRING::from("Opacity"),&opacity).ok()?;
+        // Start invisible. For minimize, reveal the stationary snapshot
+        // over the original window before initiating the deformation.
+        group.SetOpacity(0.0).ok()?;
+        if restoring{
+            let opacity=c.CreateExpressionAnimationWithExpression(&HSTRING::from("Clamp((1.0-g.phase)*6.0,0.0,1.0)")).ok()?;
+            opacity.SetReferenceParameter(&HSTRING::from("g"),&clock).ok()?;
+            group.StartAnimation(&HSTRING::from("Opacity"),&opacity).ok()?;
+        }
         Some(Self{_texture:texture,group,compositor:c.clone(),clock,completed:Arc::new(AtomicBool::new(false)),batch:None})
     }
+    /// Blend in the stationary image while the actual window is still
+    /// visible. A scoped batch signals when the compositor has finished
+    /// this preparation; the UI thread never waits for it synchronously.
+    pub(super) fn prepare_minimize(&mut self,duration:u64)->bool{
+        let result=(||->Result<()>{
+            let c=&self.compositor;
+            let a=c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0,0.0)?;
+            a.InsertKeyFrame(1.0,1.0)?;
+            a.SetDuration(TimeSpan{duration:duration as i64*10_000})?;
+            let batch=c.CreateScopedBatch(CompositionBatchTypes::Animation)?;
+            let completed=self.completed.clone();
+            let registered=batch.Completed(&TypedEventHandler::new(move |_,_|{
+                completed.store(true,Ordering::Release);
+                Ok(())
+            }));
+            let started=if registered.is_ok(){self.group.StartAnimation(&HSTRING::from("Opacity"),&a)}else{Err(windows::core::Error::empty())};
+            let ended=batch.End();
+            registered?;
+            started?;
+            ended?;
+            self.batch=Some(batch);
+            Ok(())
+        })();
+        result.is_ok()
+    }
+
     pub(super) fn start(&mut self,duration:u64,restoring:bool)->bool{
         self.start_impl(duration,restoring).is_ok()
     }
     fn start_impl(&mut self,duration:u64,restoring:bool)->Result<()>{
+        self.completed.store(false,Ordering::Release);
+        self.batch.take();
         let c=&self.compositor;
+        if !restoring{
+            // The stationary blend finished at opacity 1. Rebind the
+            // existing endpoint fade only after the real window is hidden.
+            self.group.SetOpacity(1.0)?;
+            let opacity=c.CreateExpressionAnimationWithExpression(&HSTRING::from("Clamp((1.0-g.phase)*6.0,0.0,1.0)"))?;
+            opacity.SetReferenceParameter(&HSTRING::from("g"),&self.clock)?;
+            self.group.StartAnimation(&HSTRING::from("Opacity"),&opacity)?;
+        }
         let a=c.CreateScalarKeyFrameAnimation()?;
         let start=if restoring{1.0}else{0.0};
         a.InsertKeyFrame(0.0,start)?;

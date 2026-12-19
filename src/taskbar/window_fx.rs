@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     GWL_EXSTYLE,
     HWND_TOPMOST, IsIconic, IsWindowVisible, KillTimer, MA_NOACTIVATE,
-    RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
+    RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -45,6 +45,10 @@ const REMEMBERED:usize=32;
 const HANDOFF_HOLD_MS:u64=24;
 const HANDOFF_FADE_MS:u64=64;
 const HANDOFF_MAX_MS:u64=160;
+// Do not hide an actual window until the stationary snapshot has been
+// presented by the compositor. If preparation stalls, use Windows.
+const MINIMIZE_PREPARE_MS:u64=36;
+const MINIMIZE_PREPARE_MAX_MS:u64=180;
 
 #[derive(Clone)]
 struct Location {
@@ -281,6 +285,10 @@ impl Overlay {
         }
         true
     }
+    fn hide(&self){
+        unsafe{let _=SetWindowPos(self.hwnd,None,0,0,0,0,
+            SWP_HIDEWINDOW|SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER);}
+    }
     fn show(&self,dock:HWND)->bool{
         unsafe{
             // Genie is a temporary window image, not part of the task icon.
@@ -319,6 +327,12 @@ fn matching_handoff_rect(a:RectI,b:RectI)->bool{
         .iter().all(|(x,y)|(*x as i64-*y as i64).abs()<=2)
 }
 
+struct MinimizeHandoff {
+    picture:Option<genie::Snapshot>,
+    full:RectI,
+    foreground:HWND,
+}
+
 struct Motion {
     overlay:Overlay,
     h:isize,
@@ -331,10 +345,48 @@ struct Motion {
     start:Instant,
     duration:u64,
     handoff:Option<RestoreHandoff>,
+    pending_minimize:Option<MinimizeHandoff>,
 }
 
 impl Motion {
     fn valid(&self)->bool {process(HWND(self.h as *mut _))==self.pid}
+    fn pending_source_valid(&self,p:&MinimizeHandoff)->bool{
+        let hwnd=HWND(self.h as *mut _);
+        self.valid() && unsafe{!IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool()
+            && GetForegroundWindow()==p.foreground} && bounds(hwnd)==Some(p.full)
+    }
+
+    /// Called outside the ACTIVE borrow: ShowWindow can send messages.
+    /// Only after the compositor's preparation batch completes do we hide
+    /// the original and start the ordinary Genie animation.
+    fn begin_minimize_handoff(&mut self)->bool{
+        let Some(p)=self.pending_minimize.take()else{return false;};
+        if !self.pending_source_valid(&p){return false;}
+        let hwnd=HWND(self.h as *mut _);
+        if !self.overlay.genie.as_ref().is_some_and(|g|g.completed() && g.hold_open()){
+            // Preparation timed out. Drop the overlay before the regular
+            // Windows minimize so a half-prepared image cannot flash.
+            crate::log::debug("genie: minimize preparation unavailable; using Windows");
+            self.overlay.hide();
+            winwatch::minimize(self.h);
+            return false;
+        }
+        flush_handoff();
+        let native=NativeTransitionGuard::acquire(hwnd,self.pid);
+        winwatch::minimize(self.h);
+        flush_handoff();
+        drop(native);
+        if !self.valid() || !unsafe{IsIconic(hwnd)}.as_bool(){return false;}
+        remember_location(self.h,self.pid,self.from,p.picture);
+        let Some(g)=&mut self.overlay.genie else{return false;};
+        if !g.start(self.duration,false){
+            crate::log::debug("genie: minimize animation start failed after native minimize");
+            return false;
+        }
+        self.start=Instant::now();
+        true
+    }
+
     fn tick(&mut self)->bool{
         if !self.valid(){return false;}
         let hwnd=HWND(self.h as *mut _);
@@ -399,7 +451,16 @@ impl Motion {
         true
     }
 
-    fn finish(self){
+    fn finish(mut self){
+        if let Some(p)=self.pending_minimize.take(){
+            // An intervening click/settings change can finish the requested
+            // minimize without leaving a delayed native action behind.
+            self.overlay.hide();
+            if self.pending_source_valid(&p){
+                winwatch::minimize(self.h);
+            }
+            return;
+        }
         if self.handoff.is_none() && self.restoring && self.valid() && unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){
             let _native=if self.effect==WindowEffect::Genie{
                 NativeTransitionGuard::acquire(HWND(self.h as *mut _),self.pid)
@@ -458,12 +519,21 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
         WM_TIMER if wp.0==TIMER=>{
             let old=ACTIVE.with(|a|{
                 let Ok(mut a)=a.try_borrow_mut()else{return None;};
-                if a.as_mut().is_some_and(|m|m.overlay.hwnd==hwnd && !m.tick()){a.take()}else{None}
+                let Some(m)=a.as_mut()else{return None;};
+                if m.overlay.hwnd!=hwnd{return None;}
+                if let Some(p)=&m.pending_minimize{
+                    let ready=m.overlay.genie.as_ref().is_some_and(|g|g.completed());
+                    let timed_out=m.start.elapsed().as_millis() as u64>=MINIMIZE_PREPARE_MAX_MS;
+                    return if ready || timed_out || !m.pending_source_valid(p){a.take()}else{None};
+                }
+                if !m.tick(){a.take()}else{None}
             });
             if let Some(mut m)=old{
                 // Release the RefCell borrow before ShowWindow/activation:
                 // those APIs may send synchronous window messages.
-                if m.begin_restore_handoff(){
+                let keep=if m.pending_minimize.is_some(){m.begin_minimize_handoff()}
+                    else{m.begin_restore_handoff()};
+                if keep{
                     ACTIVE.with(|a|{
                         if let Ok(mut a)=a.try_borrow_mut(){
                             if a.is_none(){*a=Some(m);}
@@ -568,33 +638,26 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     let duration=cfg.window_duration(restoring) as u64;
     let genie_minimize=cfg.window_effect==WindowEffect::Genie && !restoring;
     if genie_minimize{
-        // Present a stationary, fully open snapshot FIRST. Hide the real
-        // window while that image is covering it, and only THEN start
-        // the deformation clock. This prevents a shrinking overlay from
-        // revealing the still-open original for a frame.
-        flush_handoff();
-        let native=NativeTransitionGuard::acquire(hwnd,pid);
-        winwatch::minimize(h);
-        flush_handoff();
-        drop(native);
-        if process(hwnd)!=pid || !unsafe{IsIconic(hwnd)}.as_bool(){
-            // The user's minimize was already requested. Don't execute
-            // another native action if the window closed/changed state.
-            return true;
+        let Some(g)=&mut overlay.genie else{return false;};
+        if !g.prepare_minimize(MINIMIZE_PREPARE_MS){
+            crate::log::debug("genie: minimize preparation could not start; using Windows");
+            return false;
         }
-        remember_location(h,pid,from,picture.clone());
+        let pending_minimize=Some(MinimizeHandoff{picture,full,foreground:unsafe{GetForegroundWindow()}});
+        let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration,handoff:None,pending_minimize};
+        ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
+        return true;
     }
     if let Some(g)=&mut overlay.genie{
         if !g.start(duration,restoring){
             crate::log::debug("window effect: compositor start failed; using Windows");
-            // A Genie minimize already performed its native action.
-            return genie_minimize;
+            return false;
         }
     }
-    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration,handoff:None};
+    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration,handoff:None,pending_minimize:None};
     ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
     // Preserve the existing Scale/FadeScale path.
-    if !restoring && !genie_minimize{
+    if !restoring{
         remember_location(h,pid,from,picture);
         winwatch::minimize(h);
     }
