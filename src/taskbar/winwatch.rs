@@ -8,12 +8,13 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LWIN};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW, GA_ROOT,
+    DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, EnumWindows, FindWindowExW, GA_ROOT,
     GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, OBJID_WINDOW, PostMessageW,
     IsIconic, RegisterShellHookWindow, RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -35,6 +36,9 @@ thread_local! {
     /// The cloak hook and the window it reports to.
     static CLOAK_HOOK: Cell<isize> = const { Cell::new(0) };
     static TARGET: Cell<isize> = const { Cell::new(0) };
+    // This diagnostic subscribes only to minimize start/end. It never
+    // intercepts input, changes a window's state, or captures its image.
+    static MINIMIZE_AUDIT_HOOK: Cell<isize> = const { Cell::new(0) };
 }
 
 pub fn class_of(hwnd: HWND) -> String {
@@ -290,6 +294,61 @@ unsafe extern "system" fn on_cloak(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND
     }
 }
 
+/// Passive, deliberately small callback for the native minimize timing
+/// audit. No titles, contents, process names, or window capture; output
+/// goes only through the existing debug output. Since this notification
+/// is asynchronous, its arrival state is what we need to measure.
+unsafe extern "system" fn on_minimize_audit(_hook: HWINEVENTHOOK, event: u32, hwnd: HWND,
+    _id_object: i32, _id_child: i32, _thread: u32, event_time: u32) {
+    let name = match event {
+        EVENT_SYSTEM_MINIMIZESTART => "start",
+        EVENT_SYSTEM_MINIMIZEEND => "end",
+        _ => return,
+    };
+    if MINIMIZE_AUDIT_HOOK.get() == 0 || hwnd.is_invalid()
+        || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+        return;
+    }
+    let iconic = unsafe { IsIconic(hwnd) }.as_bool();
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    let foreground = unsafe { GetForegroundWindow() } == hwnd;
+    let age = (unsafe { GetTickCount64() } as u32).wrapping_sub(event_time);
+    let mut rect = RECT::default();
+    let rect_ok = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
+    let age_ms = (event_time != 0 && age < 60_000).then_some(age);
+    crate::log::debug(&format!(
+        "genie-audit: {} hwnd={:x} iconic={} visible={} foreground={} event_age_ms={:?} rect_ok={} size={}x{}",
+        name, hwnd.0 as usize, iconic, visible, foreground, age_ms,
+        rect_ok, rect.right.saturating_sub(rect.left), rect.bottom.saturating_sub(rect.top),
+    ));
+}
+
+/// Temporary diagnostic branch, active only while a real dock is being
+/// watched. This diagnostic does not run any animation code.
+pub(super) fn sync_minimize_audit(enabled: bool) {
+    let enabled = enabled && TARGET.get() != 0;
+    if !enabled {
+        let hook = MINIMIZE_AUDIT_HOOK.replace(0);
+        if hook != 0 {
+            unsafe { let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _)); }
+            crate::log::debug("genie-audit: stopped");
+        }
+        return;
+    }
+    if MINIMIZE_AUDIT_HOOK.get() != 0 { return; }
+    let h = unsafe {
+        SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND,
+            None, Some(on_minimize_audit), 0, 0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+    };
+    MINIMIZE_AUDIT_HOOK.set(h.0 as isize);
+    if h.0.is_null() {
+        crate::log::debug("genie-audit: hook unavailable");
+    } else {
+        crate::log::debug("genie-audit: ready (metadata only)");
+    }
+}
+
 /// Starts watching windows for `hwnd`: shell hook messages, and
 /// `WM_APP_TASKS` (wParam = the window) when a window is cloaked or
 /// uncloaked. Returns the shell hook's message id.
@@ -314,6 +373,7 @@ pub fn start(hwnd: HWND) -> u32 {
 }
 
 pub fn stop(hwnd: HWND) {
+    sync_minimize_audit(false);
     unsafe {
         let _ = DeregisterShellHookWindow(hwnd);
         let h = CLOAK_HOOK.replace(0);

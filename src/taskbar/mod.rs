@@ -1016,6 +1016,8 @@ impl Host {
             net::watch(f);
             self.watching = first;
         }
+        // Temporary audit branch: only observe native events while the real dock is active.
+        winwatch::sync_minimize_audit(self.mode == Mode::Real);
         self.watch_numbers();
     }
 
