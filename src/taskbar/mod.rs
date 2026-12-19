@@ -109,11 +109,10 @@ const TIMER_LANG: usize = 12;
 const TIMER_NET: usize = 14;
 const TIMER_TRAY_GUARD: usize = 31;
 const TIMER_GENIE_CACHE: usize = 73;
-const GENIE_CACHE_DEBOUNCE_MS:u32=150;
-const GENIE_CACHE_BUSY_RETRY_MS:u32=180;
 const GENIE_CACHE_REFRESH_MS:u32=4_000;
-// A cheap foreground check also covers coalesced/missed activation messages.
-const GENIE_CACHE_CHECK_MS:u32=500;
+// A fixed periodic probe avoids repeatedly resetting a debounced timer.
+const GENIE_CACHE_CHECK_MS:u32=250;
+const GENIE_CACHE_CHANGE_RETRY_MS:u32=500;
 const NET_MS: u32 = 1000;
 const LANG_MS: u32 = 300;
 const DEAD_MS: u32 = 1000;
@@ -296,6 +295,8 @@ struct Host {
     /// The bar (raw HWND) the shell hook reports to.
     watching: Option<isize>,
     genie_last_attempt:Option<(isize,std::time::Instant)>,
+    genie_cache_timer:Option<isize>,
+    genie_probe:(&'static str,Option<isize>),
     icons: icons::IconCache,
     flyout: Option<buttons::OpenFlyout>,
     /// The last flyout to close, and when (ms since boot).
@@ -556,6 +557,8 @@ impl Host {
             lang_target: 0,
             watching: None,
             genie_last_attempt:None,
+            genie_cache_timer:None,
+            genie_probe:("not started",None),
             icons: icons::IconCache::default(),
             flyout: None,
             last_close: None,
@@ -922,11 +925,9 @@ impl Host {
         self.keep_search_clear();
         // Also called as the front window moves: the rest is only for a new one.
         let front = winwatch::foreground();
-        if self.native_genie_enabled() && (front!=self.front || front.is_some_and(window_fx::external_needs_refresh)) {
-            self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
-        }
         if front != self.front {
             self.genie_last_attempt=None;
+            if self.genie_cache_timer.is_none() && self.native_genie_enabled(){self.sync_genie_cache();}
             if let Some(h)=front{window_fx::forget_restored(h,self.native_genie_enabled());}
             self.front = front;
             self.bars.iter().for_each(Bar::raise_strip);
@@ -1054,21 +1055,23 @@ impl Host {
         self.mode==Mode::Real && !paused() && window_fx::external_enabled(&self.custom)
     }
 
-    fn arm_genie_cache(&self,ms:u32){
-        if let Some(h)=self.watching{
-            unsafe{SetTimer(Some(HWND(h as *mut _)),TIMER_GENIE_CACHE,ms,None);}
-        }
-    }
-
     fn sync_genie_cache(&mut self){
         let enabled=self.native_genie_enabled();
-        if let Some(h)=self.watching{
-            unsafe{let _=KillTimer(Some(HWND(h as *mut _)),TIMER_GENIE_CACHE);}
+        let hooked=winwatch::sync_genie_hook(enabled);
+        let want=if hooked{self.watching}else{None};
+        if self.genie_cache_timer!=want{
+            if let Some(old)=self.genie_cache_timer.take(){
+                unsafe{let _=KillTimer(Some(HWND(old as *mut _)),TIMER_GENIE_CACHE);}
+            }
+            if let Some(h)=want{
+                if unsafe{SetTimer(Some(HWND(h as *mut _)),TIMER_GENIE_CACHE,GENIE_CACHE_CHECK_MS,None)}!=0{
+                    self.genie_cache_timer=Some(h);
+                }
+            }
         }
-        if winwatch::sync_genie_hook(enabled){
-            // Unrelated config syncs must not destroy a fresh image.
-            self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
-        }else{
+        // Neither a settings sync nor a foreground/position event should
+        // restart an already-running timer or destroy a valid image.
+        if want.is_none(){
             self.genie_last_attempt=None;
             window_fx::clear_external();
         }
@@ -1080,22 +1083,15 @@ impl Host {
             return;
         }
         if !self.native_genie_enabled(){
-            unsafe{let _=KillTimer(Some(hwnd),TIMER_GENIE_CACHE);}
-            window_fx::clear_external();
-            self.genie_last_attempt=None;
-            winwatch::sync_genie_hook(false);
+            self.sync_genie_cache();
             return;
         }
-        self.arm_genie_cache(GENIE_CACHE_CHECK_MS);
-        if !winwatch::sync_genie_hook(true){window_fx::clear_external();return;}
         window_fx::prune();
-        // Restore handoffs can still own the compositor when the first timer
-        // arrives. Retry shortly instead of silently waiting four seconds.
-        if window_fx::external_capture_busy(){
-            self.arm_genie_cache(GENIE_CACHE_BUSY_RETRY_MS);
-            return;
-        }
-        let Some(h)=winwatch::foreground().filter(|h|self.tasks.window(*h).is_some() && !self.is_ours(*h))else{
+        // A fixed timer automatically retries on the next tick after handoff.
+        let front=winwatch::foreground();
+        if window_fx::external_capture_busy(){self.genie_probe=("motion busy",front);return;}
+        let Some(h)=front.filter(|h|self.tasks.window(*h).is_some() && !self.is_ours(*h))else{
+            self.genie_probe=("foreground not tracked",front);
             // Foreground can briefly be the desktop, menu, or our overlay.
             // Keep other recent images until they expire naturally.
             return;
@@ -1104,33 +1100,36 @@ impl Host {
             Some((last,when)) if last==h=>{
                 let elapsed=when.elapsed().as_millis();
                 elapsed>=GENIE_CACHE_REFRESH_MS as u128 ||
-                    (elapsed>=GENIE_CACHE_CHECK_MS as u128 &&
+                    (elapsed>=GENIE_CACHE_CHANGE_RETRY_MS as u128 &&
                         window_fx::external_bounds(h).is_some() &&
                         window_fx::external_needs_refresh(h))
             }
             _=>true,
         };
-        if !due{return;}
-        // Only capture a task that has a visible dock destination.
-        if !self.bars.iter().enumerate().any(|(i,b)|b.hiding.place()==Place::Out &&
+        if !due{self.genie_probe=("refresh interval",Some(h));return;}
+        // A tucked dock may reveal when the active window minimizes. Its
+        // temporary hiding state must not prevent preparing that window.
+        // Still capture only a foreground task with a configured dock button.
+        if !self.bars.iter().enumerate().any(|(i,b)|
             self.bar_groups(i).iter().take(b.shown_tasks()).any(|g|g.windows.contains(&h))){
+            self.genie_probe=("no configured dock icon",Some(h));
             return;
         }
-        // The 500 ms check is not a capture loop. Failed captures and unchanged
+        // The 250 ms check is not a capture loop. Failed captures and unchanged
         // windows are throttled; a new foreground HWND can capture immediately.
         self.genie_last_attempt=Some((h,std::time::Instant::now()));
         window_fx::refresh_external(&self.dev,&self.custom,h);
+        self.genie_probe=(if window_fx::external_bounds(h).is_some(){"image available"}else{"capture unavailable"},Some(h));
     }
 
     fn on_native_genie_minimize(&mut self,h:isize,time:u32){
         if !self.native_genie_enabled(){window_fx::discard_external(h);return;}
         // Focus may move as part of minimizing; do not depend on a separate
         // foreground notification to prepare the next eligible window.
-        self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
         if self.genie_last_attempt.is_some_and(|(last,_)|last==h){self.genie_last_attempt=None;}
         let Some(source)=window_fx::external_bounds(h)else{
-            crate::log::debug(&format!("genie native: minimize event hwnd={h}; no fresh snapshot; retained=[{}] foreground={:?}",
-                window_fx::external_cache_state(),winwatch::foreground()));
+            crate::log::debug(&format!("genie native: minimize event hwnd={h}; no fresh snapshot; retained=[{}] foreground={:?} last_probe={:?}",
+                window_fx::external_cache_state(),winwatch::foreground(),self.genie_probe));
             return;
         };
         // Prefer the dock on the display with the most visible window area.
@@ -1270,8 +1269,10 @@ impl Host {
                     // Shell activation is a second signal in case the App's
                     // foreground message was coalesced during a restore.
                     if let Some(h)=w.filter(|h|winwatch::foreground()==Some(*h)){
-                        window_fx::seed_external_from_restore(h);
-                        self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
+                        if window_fx::seed_external_from_restore(h){
+                            // Prior capture time belongs to the old focus cycle.
+                            self.genie_last_attempt=None;
+                        }
                     }
                 }
                 self.saw_active();
