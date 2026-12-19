@@ -24,18 +24,33 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowDispl
 
 use crate::config::Theme;
 use crate::layout::RectI;
-use crate::render::{device::RenderDevice,image::upload_pbgra};
+use crate::render::{device::RenderDevice,image::{upload_pbgra,upload_pbgra_on}};
 use crate::ui::painter::{TextCache,draw_on};
 use super::{now,Side};
 
 /// Limit GPU/temporary capture memory even for 4K monitors.
 const MAX_EDGE:i32=1920;
+// Only proactively cached native images use the smaller resolution ceiling.
+// Dock-initiated captures retain their existing full-quality policy.
+const CACHED_MAX_EDGE:i32=1600;
+fn snapshot_size(w:i32,h:i32,cached:bool)->(i32,i32){
+    let edge=if cached{CACHED_MAX_EDGE}else{MAX_EDGE};
+    let k=(edge as f32/w.max(h).max(1) as f32).min(1.0);
+    ((w as f32*k).round().max(1.0) as i32,(h as f32*k).round().max(1.0) as i32)
+}
 pub(super) const BANDS:usize=160;
 pub(super) const LIFETIME_MS:u64=120_000;
 
+/// Native snapshots already own a compositor-ready surface. The existing
+/// explicit dock path keeps its D2D bitmap representation unchanged.
+#[derive(Clone)]
+enum SnapshotImage{
+    DockBitmap(ID2D1Bitmap1),
+    NativeSurface(CompositionDrawingSurface),
+}
 #[derive(Clone)]
 pub(super) struct Snapshot {
-    bitmap:ID2D1Bitmap1,
+    image:SnapshotImage,
     w:i32,
     h:i32,
     made:u64,
@@ -45,6 +60,47 @@ impl Snapshot {
     pub(super) fn expired(&self)->bool{now().saturating_sub(self.made)>LIFETIME_MS}
     pub(super) fn captured_at(&self)->u64{self.made}
     pub(super) fn matches_regions(&self,regions:&[RectI])->bool{self.regions.as_slice()==regions}
+    pub(super) fn pixel_bytes(&self)->usize{self.w as usize*self.h as usize*4}
+    fn drawable(&self,dev:&RenderDevice)->Option<CompositionDrawingSurface>{
+        match &self.image{
+            SnapshotImage::NativeSurface(surface)=>Some(surface.clone()),
+            SnapshotImage::DockBitmap(bitmap)=>{
+                let surface=dev.create_surface(self.w as f32,self.h as f32).ok()?;
+                let cache=TextCache::default();
+                let theme=Theme::default();
+                let rect=D2D_RECT_F{left:0.0,top:0.0,right:self.w as f32,bottom:self.h as f32};
+                draw_on(&surface,&dev.dwrite,&cache,&theme,1.0,|p|unsafe{
+                    let _=p.ctx.DrawBitmap(bitmap,Some(&rect),1.0,D2D1_INTERPOLATION_MODE_LINEAR,None,None);
+                }).ok()?;
+                Some(surface)
+            }
+        }
+    }
+}
+
+/// Prepare the native cache image once, on the existing PixelPerch drawing
+/// context. The upload bitmap is temporary, not retained alongside the
+/// composition surface. Every Genie band can subsequently share that surface.
+fn make_snapshot(dev:&RenderDevice,w:i32,h:i32,regions:&[RectI],px:&[u8],cached:bool)->Option<Snapshot>{
+    let image=if cached{
+        let surface=dev.create_surface(w as f32,h as f32).ok()?;
+        let cache=TextCache::default();
+        let theme=Theme::default();
+        let rect=D2D_RECT_F{left:0.0,top:0.0,right:w as f32,bottom:h as f32};
+        let mut uploaded=false;
+        draw_on(&surface,&dev.dwrite,&cache,&theme,1.0,|p|{
+            if let Ok(bitmap)=upload_pbgra_on(&p.ctx,w as u32,h as u32,px){
+                unsafe{let _=p.ctx.DrawBitmap(&bitmap,Some(&rect),1.0,D2D1_INTERPOLATION_MODE_LINEAR,None,None);}
+                uploaded=true;
+            }
+        }).ok()?;
+        if !uploaded{return None;}
+        crate::log::debug(&format!("genie native: composition snapshot {}x{} ({} KiB pixels)",w,h,w as usize*h as usize*4/1024));
+        SnapshotImage::NativeSurface(surface)
+    }else{
+        SnapshotImage::DockBitmap(upload_pbgra(dev,w as u32,h as u32,px).ok()?)
+    };
+    Some(Snapshot{image,w,h,made:now(),regions:regions.to_vec()})
 }
 
 /// Map one physical source edge to its pixel in the downscaled snapshot.
@@ -99,20 +155,36 @@ fn mask_visible_pixels(px:&mut [u8],w:i32,h:i32,from:RectI,regions:&[RectI])->bo
 /// Preserve it inside the display mask, rather than forcing transparent
 /// pixels black. GDI's undefined alpha follows the existing opaque path.
 fn mask_wgc_pixels(px:&mut [u8],w:i32,h:i32,from:RectI,regions:&[RectI])->bool{
-    let alpha:Vec<u8>=px.chunks_exact(4).map(|p|p[3]).collect();
-    if !mask_visible_pixels(px,w,h,from,regions){return false;}
+    let sw=from.width();let sh=from.height();
+    if w<1 || h<1 || sw<1 || sh<1 || regions.is_empty() || px.len()!=w as usize*h as usize*4{return false;}
+    let rectangular=regions.len()==1 && regions[0]==from;
+    let mask:Vec<_>=if rectangular{Vec::new()}else{regions.iter().map(|r|(
+        scaled_edge(r.left,from.left,sw,w),scaled_edge(r.right,from.left,sw,w),
+        scaled_edge(r.top,from.top,sh,h),scaled_edge(r.bottom,from.top,sh,h)
+    )).collect()};
+    // Preserve the compositor alpha in place. In particular, don't allocate
+    // a second full-resolution alpha buffer just to rebuild the display mask.
+    let mut source_first:Option<[u8;3]>=None;
+    let mut source_distinct=false;
     let mut first:Option<[u8;3]>=None;
     let mut distinct=false;
-    for (p,a) in px.chunks_exact_mut(4).zip(alpha){
-        if p[3]==0 || a==0{p.fill(0);continue;}
-        p[3]=a;
-        // BGRA is premultiplied; clamp malformed edge pixels.
-        for c in &mut p[..3]{*c=(*c).min(a);}
-        let rgb=[p[0],p[1],p[2]];
-        if let Some(previous)=first{distinct|=previous!=rgb;}
-        else{first=Some(rgb);}
+    for (y,row) in px.chunks_exact_mut(w as usize*4).enumerate(){
+        for (x,p) in row.chunks_exact_mut(4).enumerate(){
+            if !rectangular && !mask.iter().any(|&(x0,x1,y0,y1)|x>=x0 && x<x1 && y>=y0 && y<y1){
+                p.fill(0);continue;
+            }
+            let rgb=[p[0],p[1],p[2]];
+            if let Some(previous)=source_first{source_distinct|=previous!=rgb;}
+            else{source_first=Some(rgb);}
+            let a=p[3];
+            if a==0{p.fill(0);continue;}
+            for c in &mut p[..3]{*c=(*c).min(a);}
+            let rgb=[p[0],p[1],p[2]];
+            if let Some(previous)=first{distinct|=previous!=rgb;}
+            else{first=Some(rgb);}
+        }
     }
-    distinct
+    source_distinct && distinct
 }
 
 /// A window entirely visible in the physical display union can usually
@@ -171,9 +243,7 @@ fn capture_impl(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[Rect
     };
     let sw=from.width();let sh=from.height();
     if sw<2 || sh<2 || regions.is_empty(){return None;}
-    let k=(MAX_EDGE as f32/sw.max(sh) as f32).min(1.0);
-    let w=(sw as f32*k).round().max(1.0) as i32;
-    let h=(sh as f32*k).round().max(1.0) as i32;
+    let (w,h)=snapshot_size(sw,sh,require_borderless);
 
     // Keep a usable legacy candidate in RAM only for this click. If its
     // title bar looks incomplete, try WGC first, but still allow the
@@ -185,10 +255,10 @@ fn capture_impl(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[Rect
             if mask_visible_pixels(&mut px,w,h,from,regions){
                 if !suspect_gdi_header(&px,w,h){
                     crate::log::debug("genie: usable window DC; no WGC session needed");
-                    let bitmap=upload_pbgra(dev,w as u32,h as u32,&px).ok()?;
-                    return Some(Snapshot{bitmap,w,h,made:now(),regions:regions.to_vec()});
+                    return make_snapshot(dev,w,h,regions,&px,require_borderless);
                 }
-                legacy=Some(px);
+                // Cache capture never falls back to this incomplete image.
+                if !require_borderless{legacy=Some(px);}
                 crate::log::debug("genie: suspected incomplete DC header; trying WGC");
             }
         }
@@ -201,6 +271,7 @@ fn capture_impl(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[Rect
             return None;
         }
         crate::log::debug("genie: window snapshot via Windows Graphics Capture");
+        drop(legacy.take());
         px
     }else if require_borderless{
         // Do not cache an incomplete image or use another capture path after
@@ -219,8 +290,7 @@ fn capture_impl(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[Rect
         crate::log::debug("genie: window snapshot via GDI fallback");
         px
     };
-    let bitmap=upload_pbgra(dev,w as u32,h as u32,&px).ok()?;
-    Some(Snapshot{bitmap,w,h,made:now(),regions:regions.to_vec()})
+    make_snapshot(dev,w,h,regions,&px,require_borderless)
 }
 
 /// Read each visible intersection from the window's own DC. This avoids
@@ -351,14 +421,9 @@ impl Surface {
     pub(super) fn new(dev:&RenderDevice,root:&ContainerVisual,origin:RectI,
         picture:Snapshot,from:RectI,to:RectI,side:Side,restoring:bool)->Option<Self>{
         let c=&dev.compositor;
-        // Exactly one bitmap copy/upload, at the original cached resolution.
-        let texture=dev.create_surface(picture.w as f32,picture.h as f32).ok()?;
-        let cache=TextCache::default();
-        let theme=Theme::default();
-        let rect=D2D_RECT_F{left:0.0,top:0.0,right:picture.w as f32,bottom:picture.h as f32};
-        draw_on(&texture,&dev.dwrite,&cache,&theme,1.0,|p|unsafe{
-            let _=p.ctx.DrawBitmap(&picture.bitmap,Some(&rect),1.0,D2D1_INTERPOLATION_MODE_LINEAR,None,None);
-        }).ok()?;
+        // Native cache hits reuse an immutable compositor-ready surface.
+        // Dock captures still create their original full-quality texture.
+        let texture=picture.drawable(dev)?;
         // Each sprite shows the same full image; a clipped parent selects
         // its own band without making separate textures or DWM thumbnails.
         let brush=c.CreateSurfaceBrushWithSurface(&texture).ok()?;
@@ -504,6 +569,19 @@ impl Drop for Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_snapshot_dimensions_are_bounded_without_upscaling(){
+        assert_eq!(snapshot_size(1920,1080,true),(1600,900));
+        assert_eq!(snapshot_size(1080,1920,true),(900,1600));
+        assert_eq!(snapshot_size(1920,1080,false),(1920,1080));
+        assert_eq!(snapshot_size(900,500,true),(900,500));
+    }
+    #[test]
+    fn uniform_source_rgb_is_rejected_even_if_alpha_varies(){
+        let from=RectI{left:0,top:0,right:2,bottom:1};
+        let mut px=vec![100,100,100,20,100,100,100,255];
+        assert!(!mask_wgc_pixels(&mut px,2,1,from,&[from]));
+    }
     #[test]
     fn uneven_monitors_make_only_the_gap_transparent(){
         let from=RectI{left:-4,top:2,right:4,bottom:8};

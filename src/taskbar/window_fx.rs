@@ -693,7 +693,11 @@ pub fn refresh_external(dev:&RenderDevice,cfg:&CustomCfg,h:isize){
     remember_external(ExternalSnapshot{
         hwnd:h,pid,full,visible,regions,captured,valid_until:captured.saturating_add(EXTERNAL_FRESH_MS),picture
     });
-    crate::log::debug(&format!("genie native: foreground image ready hwnd={h} capture_ms={}",now().saturating_sub(started)));
+    let external_bytes=EXTERNAL.with(|c|c.borrow().iter().map(|s|s.picture.pixel_bytes()).sum::<usize>());
+    let restore_bytes=LOCATIONS.with(|c|c.borrow().iter().filter_map(|s|s.picture.as_ref())
+        .map(genie::Snapshot::pixel_bytes).sum::<usize>());
+    crate::log::debug(&format!("genie native: foreground image ready hwnd={h} capture_ms={} retained_pixels_kib={} (not process RAM)",
+        now().saturating_sub(started),(external_bytes+restore_bytes)/1024));
 }
 
 pub fn external_bounds(h:isize)->Option<RectI>{
