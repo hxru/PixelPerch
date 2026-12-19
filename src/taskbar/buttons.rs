@@ -478,11 +478,7 @@ impl Host {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         match click_action(&group, self.tasks.active()) {
             TaskClick::Launch => {super::window_fx::finish();self.launch_group(&group);}
-            TaskClick::Activate(h) => {
-                let played=self.mode==super::Mode::Real && !super::paused() && anchor.is_some_and(|a|
-                    super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,self.bars[i].hwnd,true));
-                if !played {super::window_fx::finish();winwatch::activate(h);}
-            }
+            TaskClick::Activate(h) => self.activate_task_window(i, h, anchor),
             TaskClick::Minimize(h) => {
                 let played=self.mode==super::Mode::Real && !super::paused() && anchor.is_some_and(|a|
                     super::window_fx::play(&self.dev,&self.custom,h,a,self.bars[i].monitor.rect,self.side,self.bars[i].hwnd,false));
@@ -497,6 +493,18 @@ impl Host {
                     self.toggle_windows_flyout(i, &group.key, a);
                 }
             }
+        }
+    }
+
+    /// Restore a minimised task with the configured effect, or activate normally.
+    /// Used both by the dock button and individual windows in its previews.
+    pub(super) fn activate_task_window(&self, i: usize, h: isize, anchor: Option<RectI>) {
+        let played = self.mode == super::Mode::Real && !super::paused()
+            && self.bars.get(i).is_some_and(|bar| anchor.is_some_and(|a|
+                super::window_fx::play(&self.dev, &self.custom, h, a, bar.monitor.rect, self.side, bar.hwnd, true)));
+        if !played {
+            super::window_fx::finish();
+            winwatch::activate(h);
         }
     }
 

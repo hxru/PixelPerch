@@ -211,9 +211,14 @@ impl Host {
             }
             WM_LBUTTONUP | WM_MBUTTONUP => match p.hit(x, y) {
                 Some(PeekHit::Open(k)) if msg == WM_LBUTTONUP => {
-                    let h = p.windows[k];
+                    let (h, i, key) = (p.windows[k], p.bar, p.key.clone());
                     self.close_peek();
-                    winwatch::activate(h);
+                    // Closing the preview may shrink the dock; resolve its current icon.
+                    let anchor = self.bars.get(i).and_then(|bar| {
+                        let g = self.bar_groups(i).iter().position(|g| g.key == key && g.windows.contains(&h))?;
+                        bar.part_on_screen(BarHit::Task(g))
+                    });
+                    self.activate_task_window(i, h, anchor);
                 }
                 // The middle button closes a window, as in Windows.
                 Some(PeekHit::Open(k) | PeekHit::Close(k)) => winwatch::close(p.windows[k]),
