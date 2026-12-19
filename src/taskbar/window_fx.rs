@@ -415,7 +415,17 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     let hwnd=HWND(h as *mut _);
     let pid=process(hwnd);
     if pid==0 || unsafe{IsIconic(hwnd)}.as_bool()!=restoring || !unsafe{IsWindowVisible(hwnd)}.as_bool(){return false;}
-    if !inside(anchor,monitor){return false;}
+    // An enlarged/edge-aligned dock icon can be partially outside the
+    // monitor, particularly with transparent docks and mixed DPI. Use
+    // its visible portion for Genie; keep other effects unchanged.
+    let anchor=if inside(anchor,monitor){anchor}
+        else if cfg.window_effect==WindowEffect::Genie{
+            let Some((r,_))=visible_genie_geometry(anchor,&[monitor])else{
+                crate::log::debug("genie: dock icon has no visible destination");
+                return false;
+            };
+            r
+        }else{return false;};
     let saved=if restoring{
         LOCATIONS.with(|c|c.borrow().iter().rev().find(|r|r.hwnd==h && r.pid==pid).cloned())
     }else{None};
@@ -428,10 +438,12 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     // clicked. A Genie image can cross connected displays in physical
     // screen coordinates; the real window is never moved. Keep the unchanged
     // single-monitor rule for the other experimental effects.
-    let source_displays=if inside(from,monitor){vec![monitor]}
-        else if cfg.window_effect==WindowEffect::Genie{
-            crate::monitors::enumerate().into_iter().map(|m|m.rect).collect()
-        }else{vec![monitor]};
+    let full=from;
+    let source_displays=if cfg.window_effect==WindowEffect::Genie{
+        let mut displays:Vec<_>=crate::monitors::enumerate().into_iter().map(|m|m.rect).collect();
+        if !displays.contains(&monitor){displays.push(monitor);}
+        displays
+    }else{vec![monitor]};
     let (from,regions)=if cfg.window_effect==WindowEffect::Genie{
         let Some((visible,regions))=visible_genie_geometry(from,&source_displays)else{
             crate::log::debug("genie: no visible window area; using Windows");
@@ -455,13 +467,22 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     };
     let picture=if cfg.window_effect==WindowEffect::Genie{
         let p=if restoring{saved.and_then(|r|r.picture).filter(|p|!p.expired() && p.matches_regions(&regions))}
-            else{genie::capture(dev,hwnd,from,&regions)};
+            else{genie::capture(dev,hwnd,full,from,&regions)};
         if p.is_none(){
             crate::log::debug("window effect: no usable window image; using native animation");
             return false;
         }
         p
     }else{None};
+    // Capture may take one compositor frame. Don't animate a stale
+    // image if the clicked window has closed, moved, or been minimized
+    // by another action during that wait.
+    if cfg.window_effect==WindowEffect::Genie && !restoring
+        && (process(hwnd)!=pid || unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}
+            || bounds(hwnd)!=Some(full)){
+        crate::log::debug("genie: source changed while capturing");
+        return false;
+    }
     let Some(mut overlay)=Overlay::open(dev,hwnd,frame,cfg.window_effect,picture.clone(),from,to,side,restoring)else{
         crate::log::debug("window effect: renderer setup failed; using Windows");
         return false;
@@ -592,6 +613,31 @@ mod tests{
         let cropped=RectI{left:-1080,top:-400,..portrait};
         assert_eq!(visible_genie_geometry(portrait,&[main,left]),
             Some((cropped,vec![cropped])));
+    }
+    #[test]
+    fn genie_accepts_every_partly_visible_corner_of_offset_displays(){
+        let primary=RectI{left:0,top:0,right:1920,bottom:1080};
+        let portrait=RectI{left:1920,top:-420,right:3000,bottom:1500};
+        let left=RectI{left:-1280,top:100,right:0,bottom:1124};
+        let displays=[left,primary,portrait];
+        let dock=RectI{left:920,top:1030,right:960,bottom:1070};
+        for m in displays {
+            for (x,y) in [(m.left,m.top),(m.right,m.top),(m.left,m.bottom),(m.right,m.bottom),
+                (m.left,(m.top+m.bottom)/2),(m.right,(m.top+m.bottom)/2),
+                ((m.left+m.right)/2,m.top),((m.left+m.right)/2,m.bottom)]{
+                let raw=RectI{left:x-400,top:y-350,right:x+400,bottom:y+350};
+                let (visible,regions)=visible_genie_geometry(raw,&displays).unwrap();
+                assert!(!regions.is_empty());
+                assert!(regions.iter().all(|r|inside(*r,visible)));
+                assert_eq!(bounded_transition_frame(visible,dock,primary),Some(visible.union(&dock)));
+                assert_eq!(visible_genie_geometry(visible,&displays),Some((visible,regions)));
+            }
+        }
+        // An icon that protrudes from the bottom of a monitor is still
+        // usable as long as the on-screen part is nonempty.
+        let anchor=RectI{left:900,top:1035,right:970,bottom:1100};
+        let (visible,_)=visible_genie_geometry(anchor,&[primary]).unwrap();
+        assert!(inside(target_icon(visible),primary));
     }
     #[test]
     fn strips_start_and_end_at_exact_rectangles_on_all_edges(){

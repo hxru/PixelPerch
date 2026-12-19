@@ -2,6 +2,7 @@
 //! All views follow one animated compositor property. No application timer
 //! redraws the image or pushes band positions during playback.
 
+mod wgc;
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 use windows::Foundation::{TimeSpan,TypedEventHandler};
 use windows::Foundation::Numerics::{Vector2,Vector3};
@@ -18,7 +19,7 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetWindowDC, ReleaseDC, SRCCOPY,
     SelectObject, StretchBlt,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowDisplayAffinity,GetWindowRect,IsIconic,IsWindowVisible};
 
 use crate::config::Theme;
 use crate::layout::RectI;
@@ -92,49 +93,118 @@ fn mask_visible_pixels(px:&mut [u8],w:i32,h:i32,from:RectI,regions:&[RectI])->bo
     distinct
 }
 
-/// Capture just the foreground window's own DC in RAM, not the desktop.
-/// Do not try PrintWindow (which can block on a hung foreign window) or
-/// capture other windows when the source is unavailable. Nothing is saved.
-pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,from:RectI,regions:&[RectI])->Option<Snapshot>{
-    if unsafe{GetForegroundWindow()}!=hwnd{return None;}
-    let mut outer=RECT::default();
-    unsafe{GetWindowRect(hwnd,&mut outer)}.ok()?;
-    let x=from.left-outer.left;let y=from.top-outer.top;
+/// WGC includes the compositor's alpha (e.g. rounded window corners).
+/// Preserve it inside the display mask, rather than forcing transparent
+/// pixels black. GDI's undefined alpha follows the existing opaque path.
+fn mask_wgc_pixels(px:&mut [u8],w:i32,h:i32,from:RectI,regions:&[RectI])->bool{
+    let alpha:Vec<u8>=px.chunks_exact(4).map(|p|p[3]).collect();
+    if !mask_visible_pixels(px,w,h,from,regions){return false;}
+    let mut first:Option<[u8;3]>=None;
+    let mut distinct=false;
+    for (p,a) in px.chunks_exact_mut(4).zip(alpha){
+        if p[3]==0 || a==0{p.fill(0);continue;}
+        p[3]=a;
+        // BGRA is premultiplied; clamp malformed edge pixels.
+        for c in &mut p[..3]{*c=(*c).min(a);}
+        let rgb=[p[0],p[1],p[2]];
+        if let Some(previous)=first{distinct|=previous!=rgb;}
+        else{first=Some(rgb);}
+    }
+    distinct
+}
+
+/// Capture the exact window selected by the dock. WGC reads the composed
+/// window (including modern GPU-rendered content and frame), independent
+/// of the edge of a display. GDI remains a limited foreground-only
+/// fallback for unsupported/no-frame systems. Never use a desktop DC or
+/// PrintWindow on a foreign process, and never store a capture on disk.
+pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI])->Option<Snapshot>{
+    if unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return None;}
+    let mut affinity=0u32;
+    if unsafe{GetWindowDisplayAffinity(hwnd,&mut affinity)}.is_ok() && affinity!=0{
+        crate::log::debug("genie: window requested capture protection");
+        return None;
+    }
+    let outer={
+        let mut r=RECT::default();
+        unsafe{GetWindowRect(hwnd,&mut r)}.ok().map(|_|RectI{
+            left:r.left,top:r.top,right:r.right,bottom:r.bottom,
+        })
+    };
     let sw=from.width();let sh=from.height();
-    if sw<2||sh<2||x<0||y<0||from.right>outer.right||from.bottom>outer.bottom{return None;}
+    if sw<2 || sh<2 || regions.is_empty(){return None;}
     let k=(MAX_EDGE as f32/sw.max(sh) as f32).min(1.0);
     let w=(sw as f32*k).round().max(1.0) as i32;
     let h=(sh as f32*k).round().max(1.0) as i32;
+
+    let px=if let Some(mut px)=wgc::capture(dev,hwnd,full,outer,from,w,h){
+        // A blank composed frame can mean protected content. Don't try a
+        // different capture route to reveal pixels if WGC returned blank.
+        if !mask_wgc_pixels(&mut px,w,h,from,regions){
+            crate::log::debug("genie: composed window frame blank; using Windows");
+            return None;
+        }
+        crate::log::debug("genie: window snapshot via Windows Graphics Capture");
+        px
+    }else{
+        crate::log::debug("genie: composed frame unavailable; trying window DC");
+        let mut px=capture_gdi(hwnd,outer?,from,regions,w,h)?;
+        if !mask_visible_pixels(&mut px,w,h,from,regions){return None;}
+        crate::log::debug("genie: window snapshot via GDI fallback");
+        px
+    };
+    let bitmap=upload_pbgra(dev,w as u32,h as u32,&px).ok()?;
+    Some(Snapshot{bitmap,w,h,made:now(),regions:regions.to_vec()})
+}
+
+/// Read each visible intersection from the window's own DC. This avoids
+/// requesting a single source rectangle that crosses an unoccupied gap in
+/// the virtual desktop. All destination offsets share the same rounding
+/// as the transparency mask, including negative monitor coordinates.
+fn capture_gdi(hwnd:HWND,outer:RectI,from:RectI,regions:&[RectI],w:i32,h:i32)->Option<Vec<u8>>{
+    if unsafe{GetForegroundWindow()}!=hwnd{return None;}
+    let sw=from.width();let sh=from.height();
+    if from.left<outer.left || from.top<outer.top || from.right>outer.right || from.bottom>outer.bottom{return None;}
     let info=BITMAPINFO{bmiHeader:BITMAPINFOHEADER{
         biSize:size_of::<BITMAPINFOHEADER>() as u32,biWidth:w,biHeight:-h,biPlanes:1,
         biBitCount:32,biCompression:BI_RGB.0,..Default::default()
     },..Default::default()};
-    let mut px=unsafe{
+    unsafe{
         let source=GetWindowDC(Some(hwnd));
         if source.0.is_null(){return None;}
         let dc=CreateCompatibleDC(Some(source));
         if dc.0.is_null(){ReleaseDC(Some(hwnd),source);return None;}
         let mut bits=std::ptr::null_mut();
-        let copied=CreateDIBSection(Some(dc),&info,DIB_RGB_COLORS,&mut bits,None,0).and_then(|bmp|{
+        let copied=CreateDIBSection(Some(dc),&info,DIB_RGB_COLORS,&mut bits,None,0).ok().and_then(|bmp|{
             let old=SelectObject(dc,bmp.into());
-            let done=if sw==w && sh==h {BitBlt(dc,0,0,w,h,Some(source),x,y,SRCCOPY)}
-                else if StretchBlt(dc,0,0,w,h,Some(source),x,y,sw,sh,SRCCOPY).as_bool() {Ok(())}
-                else {Err(windows::core::Error::from_thread())};
-            let _=GdiFlush();
-            let result=done.map(|_|std::slice::from_raw_parts(bits.cast::<u8>(),w as usize*h as usize*4).to_vec());
+            let result=if bits.is_null(){None}else{
+                let len=w as usize*h as usize*4;
+                std::ptr::write_bytes(bits.cast::<u8>(),0,len);
+                let mut all=true;
+                for r in regions{
+                    let x0=scaled_edge(r.left,from.left,sw,w) as i32;
+                    let x1=scaled_edge(r.right,from.left,sw,w) as i32;
+                    let y0=scaled_edge(r.top,from.top,sh,h) as i32;
+                    let y1=scaled_edge(r.bottom,from.top,sh,h) as i32;
+                    let dw=x1-x0;let dh=y1-y0;
+                    if dw<1 || dh<1{continue;}
+                    let x=r.left-outer.left;let y=r.top-outer.top;
+                    let cw=r.width();let ch=r.height();
+                    let done=if cw==dw && ch==dh {BitBlt(dc,x0,y0,dw,dh,Some(source),x,y,SRCCOPY).is_ok()}
+                        else {StretchBlt(dc,x0,y0,dw,dh,Some(source),x,y,cw,ch,SRCCOPY).as_bool()};
+                    if !done{all=false;break;}
+                }
+                let _=GdiFlush();
+                all.then(||std::slice::from_raw_parts(bits.cast::<u8>(),len).to_vec())
+            };
             SelectObject(dc,old);
             let _=DeleteObject(bmp.into());
             result
         });
         let _=DeleteDC(dc);
         ReleaseDC(Some(hwnd),source);
-        copied.ok()?
-    };
-    // Blank/protected captures are rejected based only on visible pixels.
-    // The rest is zeroed before upload to GPU, including monitor gaps.
-    if !mask_visible_pixels(&mut px,w,h,from,regions){return None;}
-    let bitmap=upload_pbgra(dev,w as u32,h as u32,&px).ok()?;
-    Some(Snapshot{bitmap,w,h,made:now(),regions:regions.to_vec()})
+        copied
+    }
 }
 
 /// Geometry for a clipped view of the full window image. Adjacent clips
@@ -335,6 +405,28 @@ mod tests {
         px[0]=3;
         assert!(mask_visible_pixels(&mut px,2,2,from,&[from]));
         assert!(px.chunks_exact(4).all(|p|p[3]==255));
+    }
+    #[test]
+    fn compositor_alpha_is_preserved_inside_the_display_mask(){
+        let from=RectI{left:0,top:0,right:2,bottom:2};
+        let mut px=vec![
+            0,0,0,0, 32,45,55,128,
+            80,90,100,255, 50,60,70,255,
+        ];
+        assert!(mask_wgc_pixels(&mut px,2,2,from,&[from]));
+        assert_eq!(&px[..4],&[0,0,0,0]);
+        assert_eq!(&px[4..8],&[32,45,55,128]);
+        assert_eq!(px[11],255);
+    }
+    #[test]
+    fn compositor_mask_does_not_disclose_hidden_pixels(){
+        let from=RectI{left:-2,top:0,right:2,bottom:2};
+        let regions=[RectI{right:0,bottom:1,..from},RectI{left:0,..from}];
+        let mut px=vec![100u8;4*2*4];
+        px[0]=70;
+        assert!(mask_wgc_pixels(&mut px,4,2,from,&regions));
+        assert_eq!(&px[16..24],&[0,0,0,0,0,0,0,0]);
+        assert_eq!(px[3],100);
     }
     #[test]
     fn adjacent_view_clips_overlap_but_never_exceed_the_source(){
