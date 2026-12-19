@@ -20,7 +20,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     GWL_EXSTYLE,
     HWND_TOPMOST, IsIconic, IsWindowVisible, KillTimer, MA_NOACTIVATE,
     RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_HIDEWINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos,
@@ -49,6 +49,10 @@ const HANDOFF_MAX_MS:u64=160;
 // presented by the compositor. If preparation stalls, use Windows.
 const MINIMIZE_PREPARE_MS:u64=36;
 const MINIMIZE_PREPARE_MAX_MS:u64=180;
+// One foreground image, at most five seconds old; existing restore cache unchanged.
+const EXTERNAL_FRESH_MS:u64=5_000;
+const EXTERNAL_EVENT_MAX_MS:u32=250;
+fn fresh_external_event(now:u32,event:u32)->bool{now.wrapping_sub(event)<=EXTERNAL_EVENT_MAX_MS}
 
 #[derive(Clone)]
 struct Location {
@@ -58,7 +62,18 @@ struct Location {
     picture:Option<genie::Snapshot>,
 }
 
+struct ExternalSnapshot {
+    hwnd:isize,
+    pid:u32,
+    full:RectI,
+    visible:RectI,
+    regions:Vec<RectI>,
+    captured:u64,
+    picture:genie::Snapshot,
+}
+
 thread_local! {
+    static EXTERNAL:RefCell<Option<ExternalSnapshot>>=const{RefCell::new(None)};
     static ACTIVE:RefCell<Option<Motion>>=const{RefCell::new(None)};
     // Geometry and at most two short-lived GPU window images, never on disk.
     static LOCATIONS:RefCell<VecDeque<Location>>=const{RefCell::new(VecDeque::new())};
@@ -480,6 +495,10 @@ pub fn finish(){
 /// A window brought forward by the user outside the dock no longer has a
 /// reliable saved minimisation rectangle.
 pub fn prune(){
+    EXTERNAL.with(|c|{
+        let mut c=c.borrow_mut();
+        if c.as_ref().is_some_and(|s|now().saturating_sub(s.captured)>EXTERNAL_FRESH_MS){*c=None;}
+    });
     LOCATIONS.with(|c|{
         let mut c=c.borrow_mut();
         let mut count=0;
@@ -502,6 +521,7 @@ pub fn cancel(){
     let old=ACTIVE.with(|a|a.try_borrow_mut().ok().and_then(|mut a|a.take()));
     drop(old);
     LOCATIONS.with(|c|c.borrow_mut().clear());
+    clear_external();
 }
 
 fn register(){
@@ -546,6 +566,107 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
         _=>{}
     }
     unsafe{DefWindowProcW(hwnd,msg,wp,lp)}
+}
+
+/// The experiment is scoped to the existing explicit borderless Genie opt-in.
+pub fn external_enabled(cfg:&CustomCfg)->bool{
+    cfg.window_animations && cfg.window_effect==WindowEffect::Genie
+        && cfg.genie_borderless_capture && crate::ui::hover::animations_on()
+        && std::env::var_os("PIXELPERCH_DISABLE_UNIVERSAL_GENIE").is_none()
+}
+
+pub fn clear_external(){EXTERNAL.with(|c|*c.borrow_mut()=None);}
+pub fn discard_external(h:isize){
+    EXTERNAL.with(|c|{
+        let mut c=c.borrow_mut();
+        if c.as_ref().is_some_and(|s|s.hwnd==h){*c=None;}
+    });
+}
+
+fn active_motion()->bool{
+    ACTIVE.with(|a|a.try_borrow().map_or(true,|a|a.is_some()))
+}
+
+pub fn external_needs_refresh(h:isize)->bool{
+    let hwnd=HWND(h as *mut _);
+    EXTERNAL.with(|c|!c.borrow().as_ref().is_some_and(|s|
+        s.hwnd==h && s.pid==process(hwnd) && bounds(hwnd)==Some(s.full)
+        && now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS))
+}
+
+// Called at a debounced foreground change / periodic refresh, never from
+// the event callback. Only an eligible visible foreground window is read.
+pub fn refresh_external(dev:&RenderDevice,cfg:&CustomCfg,h:isize){
+    prune();
+    if !external_enabled(cfg){clear_external();return;}
+    if active_motion(){return;}
+    let hwnd=HWND(h as *mut _);
+    let pid=process(hwnd);
+    clear_external();
+    if pid==0 || pid==std::process::id() || unsafe{GetForegroundWindow()!=hwnd
+        || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return;}
+    let Some(full)=bounds(hwnd)else{return;};
+    let displays:Vec<_>=crate::monitors::enumerate().into_iter().map(|m|m.rect).collect();
+    let Some((visible,regions))=visible_genie_geometry(full,&displays)else{return;};
+    let started=now();
+    let Some(picture)=genie::capture_cached(dev,hwnd,full,visible,&regions)else{
+        crate::log::debug("genie native: no usable borderless foreground image");
+        return;
+    };
+    if process(hwnd)!=pid || bounds(hwnd)!=Some(full) || unsafe{GetForegroundWindow()!=hwnd
+        || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return;}
+    EXTERNAL.with(|c|*c.borrow_mut()=Some(ExternalSnapshot{
+        hwnd:h,pid,full,visible,regions,captured:now(),picture
+    }));
+    crate::log::debug(&format!("genie native: foreground image ready hwnd={h} capture_ms={}",now().saturating_sub(started)));
+}
+
+pub fn external_bounds(h:isize)->Option<RectI>{
+    EXTERNAL.with(|c|c.borrow().as_ref().filter(|s|s.hwnd==h
+        && now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS).map(|s|s.visible))
+}
+
+/// Native minimize has already occurred. Play the retained image instead of
+/// trying to recapture a minimized 160x28 window. Do not issue a second
+/// ShowWindow, suppress DWM, or disturb an in-progress dock animation.
+pub fn play_external(dev:&RenderDevice,cfg:&CustomCfg,h:isize,event_time:u32,
+    anchor:RectI,monitor:RectI,side:Side,dock:HWND)->bool
+{
+    if !external_enabled(cfg) || active_motion()
+        || !fresh_external_event(now() as u32,event_time){
+        discard_external(h);return false;
+    }
+    let saved=EXTERNAL.with(|c|{
+        let mut c=c.borrow_mut();
+        if c.as_ref().is_some_and(|s|s.hwnd==h){c.take()}else{None}
+    });
+    let Some(s)=saved else{return false;};
+    let hwnd=HWND(h as *mut _);
+    let mut affinity=0u32;
+    if now().saturating_sub(s.captured)>EXTERNAL_FRESH_MS || process(hwnd)!=s.pid
+        || !unsafe{IsIconic(hwnd)}.as_bool()
+        || (unsafe{GetWindowDisplayAffinity(hwnd,&mut affinity)}.is_ok() && affinity!=0){return false;}
+    let displays:Vec<_>=crate::monitors::enumerate().into_iter().map(|m|m.rect).collect();
+    let Some((from,regions))=visible_genie_geometry(s.full,&displays)else{return false;};
+    if from!=s.visible || regions!=s.regions || !s.picture.matches_regions(&regions){return false;}
+    let Some((anchor,_))=visible_genie_geometry(anchor,&[monitor])else{return false;};
+    let to=target_icon(anchor);
+    let Some(frame)=bounded_transition_frame(from,to,monitor)else{return false;};
+    let Some(mut overlay)=Overlay::open(dev,hwnd,frame,WindowEffect::Genie,
+        Some(s.picture.clone()),from,to,side,false)else{return false;};
+    if process(hwnd)!=s.pid || !unsafe{IsIconic(hwnd)}.as_bool(){return false;}
+    let duration=cfg.window_duration(false) as u64;
+    let Some(g)=&mut overlay.genie else{return false;};
+    if !g.hold_open(){return false;}
+    if !overlay.show(dock){return false;}
+    // No preparation blend is possible: the original is already minimized.
+    if !overlay.genie.as_mut().is_some_and(|g|g.start(duration,false)){return false;}
+    remember_location(h,s.pid,from,Some(s.picture));
+    let motion=Motion{overlay,h,pid:s.pid,from,to,side,effect:WindowEffect::Genie,
+        restoring:false,start:Instant::now(),duration,handoff:None,pending_minimize:None};
+    ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
+    crate::log::debug(&format!("genie native: cached minimize played hwnd={h} age_ms={}",now().saturating_sub(s.captured)));
+    true
 }
 
 /// Only called for explicit task-icon clicks, never for shell events.
@@ -677,6 +798,13 @@ fn remember_location(h:isize,pid:u32,rect:RectI,picture:Option<genie::Snapshot>)
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn external_minimize_events_are_recent_even_across_tick_wrap(){
+        assert!(fresh_external_event(1200,1000));
+        assert!(!fresh_external_event(1260,1000));
+        assert!(fresh_external_event(10,u32::MAX-10));
+        assert!(!fresh_external_event(1000,1001));
+    }
     #[test]
     fn genie_transition_accepts_secondary_screens_on_all_sides(){
         let primary=RectI{left:0,top:0,right:1920,bottom:1080};

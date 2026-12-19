@@ -72,7 +72,7 @@ use windows::core::w;
 
 use crate::config::{BatteryOpens, Config, TaskbarCfg, Theme};
 use crate::controls::system::send_keys;
-use crate::events::{AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_APPBAR, WM_APP_NET, WM_APP_NUMBER, WM_APP_PINS, WM_APP_TASKS};
+use crate::events::{AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_APPBAR, WM_APP_NET, WM_APP_NUMBER, WM_APP_PINS, WM_APP_TASKS, WM_APP_GENIE_MINIMIZE};
 use windows::Win32::UI::Shell::ABN_POSCHANGED;
 use crate::layout::RectI;
 use crate::log;
@@ -108,6 +108,9 @@ const TIMER_LANG: usize = 12;
 /// The network button's speed, read again each second while it shows.
 const TIMER_NET: usize = 14;
 const TIMER_TRAY_GUARD: usize = 31;
+const TIMER_GENIE_CACHE: usize = 73;
+const GENIE_CACHE_DEBOUNCE_MS:u32=350;
+const GENIE_CACHE_REFRESH_MS:u32=4_000;
 const NET_MS: u32 = 1000;
 const LANG_MS: u32 = 300;
 const DEAD_MS: u32 = 1000;
@@ -171,6 +174,8 @@ enum Deferred {
     Shell(usize, isize),
     /// A window was cloaked or uncloaked.
     Window(isize),
+    GenieMinimize(isize,u32),
+    GenieSync,
     /// A flyout asked to close (its raw HWND).
     Close(isize),
     /// An app added, changed or removed a tray icon.
@@ -349,6 +354,8 @@ fn run(job: Deferred) {
         Deferred::Mic => slot.iter_mut().for_each(Host::refresh_mic),
         Deferred::Shell(code, lp) => slot.iter_mut().for_each(|h| h.on_shell(code, lp)),
         Deferred::Window(w) => slot.iter_mut().for_each(|h| h.on_window(w)),
+        Deferred::GenieMinimize(w,t) => slot.iter_mut().for_each(|h| h.on_native_genie_minimize(w,t)),
+        Deferred::GenieSync => slot.iter_mut().for_each(Host::sync_genie_cache),
         Deferred::Close(w) => slot.iter_mut().for_each(|h| h.on_close(w)),
         Deferred::Tray => slot.iter_mut().for_each(Host::on_tray_changed),
         Deferred::Explorer => slot.iter_mut().for_each(Host::check_explorer),
@@ -385,6 +392,7 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
         h.redraw_all();
         h.keep_space();
         h.refresh_hiding();
+        h.sync_genie_cache();
         return;
     }
     // Dropping the old host takes its bars down and gives Windows' bar back.
@@ -434,7 +442,9 @@ pub fn enabled() -> bool {
 /// Tells the dock whether the island is paused (App on the UI thread).
 pub fn set_paused(paused: bool) {
     if paused {window_fx::finish();}
-    PAUSED.with(|p| p.set(paused));
+    if paused {window_fx::clear_external();}
+    let changed = PAUSED.with(|p|p.replace(paused)!=paused);
+    if changed {run(Deferred::GenieSync);}
 }
 
 /// Whether the island is paused, as `App` last said.
@@ -459,6 +469,14 @@ pub fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         if msg != 0 && msg == SHELL_MSG.get() {
             QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Shell(wp.0, lp.0)));
+            return Some(LRESULT(0));
+        }
+        if msg == WM_APP_GENIE_MINIMIZE {
+            QUEUE.with_borrow_mut(|q|q.push_back(Deferred::GenieMinimize(wp.0 as isize,lp.0 as u32)));
+            return Some(LRESULT(0));
+        }
+        if msg == WM_TIMER && wp.0 == TIMER_GENIE_CACHE {
+            // A periodic refresh can wait until the next timer; never nest capture.
             return Some(LRESULT(0));
         }
         if msg == WM_APP_TASKS {
@@ -899,6 +917,9 @@ impl Host {
         self.keep_search_clear();
         // Also called as the front window moves: the rest is only for a new one.
         let front = winwatch::foreground();
+        if self.native_genie_enabled() && (front!=self.front || front.is_some_and(window_fx::external_needs_refresh)) {
+            self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
+        }
         if front != self.front {
             if let Some(h)=front{window_fx::forget_restored(h);}
             self.front = front;
@@ -951,6 +972,7 @@ impl Host {
         // The first bar may be a new one.
         self.watch_power();
         self.watch_tasks();
+        self.sync_genie_cache();
         self.place_tray();
     }
 
@@ -1017,6 +1039,79 @@ impl Host {
             self.watching = first;
         }
         self.watch_numbers();
+        self.sync_genie_cache();
+    }
+
+    fn native_genie_enabled(&self)->bool{
+        self.mode==Mode::Real && !paused() && window_fx::external_enabled(&self.custom)
+    }
+
+    fn arm_genie_cache(&self,ms:u32){
+        if let Some(h)=self.watching{
+            unsafe{SetTimer(Some(HWND(h as *mut _)),TIMER_GENIE_CACHE,ms,None);}
+        }
+    }
+
+    fn sync_genie_cache(&mut self){
+        let enabled=self.native_genie_enabled();
+        if let Some(h)=self.watching{
+            unsafe{let _=KillTimer(Some(HWND(h as *mut _)),TIMER_GENIE_CACHE);}
+        }
+        window_fx::clear_external();
+        if winwatch::sync_genie_hook(enabled){
+            self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
+        }
+    }
+
+    fn on_genie_cache_timer(&self,hwnd:HWND){
+        if self.watching!=Some(hwnd.0 as isize){
+            unsafe{let _=KillTimer(Some(hwnd),TIMER_GENIE_CACHE);}
+            return;
+        }
+        if !self.native_genie_enabled(){
+            unsafe{let _=KillTimer(Some(hwnd),TIMER_GENIE_CACHE);}
+            window_fx::clear_external();
+            winwatch::sync_genie_hook(false);
+            return;
+        }
+        self.arm_genie_cache(GENIE_CACHE_REFRESH_MS);
+        if !winwatch::sync_genie_hook(true){window_fx::clear_external();return;}
+        window_fx::prune();
+        let Some(h)=winwatch::foreground().filter(|h|self.tasks.window(*h).is_some() && !self.is_ours(*h))else{
+            window_fx::clear_external();return;
+        };
+        // Only capture a task that has a visible dock destination.
+        if !self.bars.iter().enumerate().any(|(i,b)|b.hiding.place()==Place::Out &&
+            self.bar_groups(i).iter().take(b.shown_tasks()).any(|g|g.windows.contains(&h))){
+            window_fx::clear_external();return;
+        }
+        window_fx::refresh_external(&self.dev,&self.custom,h);
+    }
+
+    fn on_native_genie_minimize(&mut self,h:isize,time:u32){
+        if !self.native_genie_enabled(){window_fx::discard_external(h);return;}
+        let Some(source)=window_fx::external_bounds(h)else{
+            crate::log::debug(&format!("genie native: minimize event hwnd={h}; no fresh snapshot"));
+            return;
+        };
+        // Prefer the dock on the display with the most visible window area.
+        // If there is only a main dock, the existing cross-monitor renderer
+        // can target that icon instead. Hidden docks are left alone.
+        let mut best:Option<(i64,RectI,RectI,Side,HWND)>=None;
+        for (i,b) in self.bars.iter().enumerate(){
+            if b.hiding.place()!=Place::Out{continue;}
+            let Some(g)=self.bar_groups(i).iter().take(b.shown_tasks())
+                .position(|g|g.windows.contains(&h))else{continue;};
+            let Some(anchor)=b.part_on_screen(BarHit::Task(g))else{continue;};
+            let m=b.monitor.rect;
+            let score=(source.right.min(m.right)-source.left.max(m.left)).max(0) as i64
+                *(source.bottom.min(m.bottom)-source.top.max(m.top)).max(0) as i64;
+            if best.as_ref().is_none_or(|p|score>p.0){best=Some((score,anchor,m,b.side,b.hwnd));}
+        }
+        let Some((_,anchor,monitor,side,dock))=best else{window_fx::discard_external(h);return;};
+        if !window_fx::play_external(&self.dev,&self.custom,h,time,anchor,monitor,side,dock){
+            crate::log::debug(&format!("genie native: cached minimize skipped hwnd={h}; leaving Windows alone"));
+        }
     }
 
     /// Win+1 to 9 are reported to the first bar too.
@@ -1220,6 +1315,8 @@ impl Host {
             WM_TIMER if wp.0 == peekbar::TIMER_AIM => self.on_aim_timer(i),
             WM_TIMER if wp.0 == TIMER_LENS => self.on_lens_timer(i),
             WM_TIMER if wp.0 == TIMER_TRAY_GUARD => self.guard_windows_taskbar(),
+            WM_TIMER if wp.0 == TIMER_GENIE_CACHE => self.on_genie_cache_timer(hwnd),
+            WM_APP_GENIE_MINIMIZE => self.on_native_genie_minimize(wp.0 as isize,lp.0 as u32),
             WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
             WM_APP_PINS => self.on_windows_pins(),
             WM_APP_NET => self.on_net_changed(),

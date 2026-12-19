@@ -40,6 +40,8 @@ pub const WM_APP_PINS: u32 = WM_APP + 13;
 /// The network connection changed, for the dock's network button.
 pub const WM_APP_NET: u32 = WM_APP + 14;
 pub const WM_APP_CONFIG_REFRESH: u32 = WM_APP + 15;
+/// Passive notification that a foreign window has begun minimizing.
+pub const WM_APP_GENIE_MINIMIZE: u32 = WM_APP + 16;
 
 #[derive(Debug)]
 pub enum AppEvent {

@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LWIN};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW, GA_ROOT,
+    DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_MINIMIZESTART, EnumWindows, FindWindowExW, GA_ROOT,
     GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, OBJID_WINDOW, PostMessageW,
     IsIconic, RegisterShellHookWindow, RegisterWindowMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PWSTR, w};
 
 use super::tasks::{TaskWindow, WinFacts, counts_as_task};
-use crate::events::WM_APP_TASKS;
+use crate::events::{WM_APP_TASKS, WM_APP_GENIE_MINIMIZE};
 use crate::layout::RectI;
 use crate::taskmgr::sys::exe_path;
 
@@ -34,6 +34,7 @@ pub(super) const PKEY_APP_USER_MODEL_ID: PROPERTYKEY =
 thread_local! {
     /// The cloak hook and the window it reports to.
     static CLOAK_HOOK: Cell<isize> = const { Cell::new(0) };
+    static GENIE_HOOK: Cell<isize> = const { Cell::new(0) };
     static TARGET: Cell<isize> = const { Cell::new(0) };
 }
 
@@ -259,6 +260,8 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub fn minimize(h: isize) {
+    // Requests already handled by our dock must not replay through the passive hook.
+    super::window_fx::discard_external(h);
     unsafe {
         let _ = ShowWindow(HWND(h as *mut _), SW_MINIMIZE);
     }
@@ -290,6 +293,36 @@ unsafe extern "system" fn on_cloak(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND
     }
 }
 
+/// Observe only native minimize notifications. Never intercept clicks or alter
+/// another process's window procedure. The cached image predates this event.
+unsafe extern "system" fn on_genie_minimize(_hook: HWINEVENTHOOK, _event: u32,
+    hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, time: u32)
+{
+    if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.is_invalid()
+        || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd { return; }
+    let target = TARGET.get();
+    if target != 0 {
+        unsafe { let _ = PostMessageW(Some(HWND(target as *mut _)),
+            WM_APP_GENIE_MINIMIZE, WPARAM(hwnd.0 as usize), LPARAM(time as isize)); }
+    }
+}
+
+pub fn sync_genie_hook(enabled: bool) -> bool {
+    if !enabled || TARGET.get() == 0 {
+        let old = GENIE_HOOK.replace(0);
+        if old != 0 { unsafe { let _ = UnhookWinEvent(HWINEVENTHOOK(old as *mut _)); } }
+        return false;
+    }
+    if GENIE_HOOK.get() == 0 {
+        let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART,
+            None, Some(on_genie_minimize), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+        GENIE_HOOK.set(hook.0 as isize);
+        crate::log::debug(if hook.0.is_null() {"genie native: event hook unavailable"}
+            else {"genie native: snapshot event hook ready"});
+    }
+    GENIE_HOOK.get() != 0
+}
+
 /// Starts watching windows for `hwnd`: shell hook messages, and
 /// `WM_APP_TASKS` (wParam = the window) when a window is cloaked or
 /// uncloaked. Returns the shell hook's message id.
@@ -314,6 +347,7 @@ pub fn start(hwnd: HWND) -> u32 {
 }
 
 pub fn stop(hwnd: HWND) {
+    sync_genie_hook(false);
     unsafe {
         let _ = DeregisterShellHookWindow(hwnd);
         let h = CLOAK_HOOK.replace(0);

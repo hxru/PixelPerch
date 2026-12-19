@@ -139,9 +139,10 @@ fn borderless_allowed(enabled:bool)->bool{
 /// delivery does not require dispatching messages inside the click handler.
 /// The outline remains enabled unless the user opts in and Windows grants
 /// borderless access.
-pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,outer:Option<RectI>,from:RectI,w:i32,h:i32,borderless:bool)->Option<Vec<u8>>{
+pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,outer:Option<RectI>,from:RectI,w:i32,h:i32,borderless:bool,require_borderless:bool)->Option<Vec<u8>>{
     if !GraphicsCaptureSession::IsSupported().ok()?{return None;}
     let hide_outline=borderless_allowed(borderless);
+    if require_borderless && !hide_outline{return None;}
     let interop=factory::<GraphicsCaptureItem,IGraphicsCaptureItemInterop>().ok()?;
     let item:GraphicsCaptureItem=unsafe{interop.CreateForWindow(hwnd)}.map_err(|e|{
         crate::log::debug(&format!("genie WGC: cannot create window capture item ({e})"));
@@ -158,6 +159,7 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,outer:Option<RectI>
     if hide_outline{
         if let Err(e)=session.0.SetIsBorderRequired(false){
             crate::log::debug(&format!("genie WGC: borderless session unsupported ({e})"));
+            if require_borderless{return None;}
         }
     }
     session.0.StartCapture().ok()?;

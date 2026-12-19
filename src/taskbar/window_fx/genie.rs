@@ -146,6 +146,16 @@ fn suspect_gdi_header(px:&[u8],w:i32,h:i32)->bool{
 /// WGC remains the primary route for clipped windows, monitor gaps, and
 /// invalid/visibly incomplete GDI snapshots. No desktop or disk capture.
 pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI],borderless:bool)->Option<Snapshot>{
+    capture_impl(dev,hwnd,full,from,regions,borderless,false)
+}
+
+/// Background snapshots are explicitly opt-in. Never start a bordered WGC
+/// session for the periodic cache, even if Windows denies permission.
+pub(super) fn capture_cached(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI])->Option<Snapshot>{
+    capture_impl(dev,hwnd,full,from,regions,true,true)
+}
+
+fn capture_impl(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI],borderless:bool,require_borderless:bool)->Option<Snapshot>{
     if unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return None;}
     let mut affinity=0u32;
     if unsafe{GetWindowDisplayAffinity(hwnd,&mut affinity)}.is_ok() && affinity!=0{
@@ -182,7 +192,7 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:
             }
         }
     }
-    let px=if let Some(mut px)=wgc::capture(dev,hwnd,full,outer,from,w,h,borderless){
+    let px=if let Some(mut px)=wgc::capture(dev,hwnd,full,outer,from,w,h,borderless,require_borderless){
         // A blank composed frame can mean protected content. Don't fall
         // back to a different capture route to reveal these pixels.
         if !mask_wgc_pixels(&mut px,w,h,from,regions){
@@ -191,6 +201,10 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:
         }
         crate::log::debug("genie: window snapshot via Windows Graphics Capture");
         px
+    }else if require_borderless{
+        // Do not cache an incomplete image or use another capture path after
+        // Windows refused a borderless capture session.
+        return None;
     }else if let Some(px)=legacy{
         crate::log::debug("genie: WGC unavailable; retaining usable DC image");
         px
