@@ -4,7 +4,7 @@
 //! they are scaled to the monitor's DPI so text stays crisp.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::ui::cache::Cache;
 
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::UI::Composition::CompositionDrawingSurface;
@@ -72,7 +72,7 @@ enum Family {
 /// language): the language's locale picks the glyphs DirectWrite falls back to.
 #[derive(Default)]
 pub struct TextCache {
-    formats: RefCell<HashMap<(u32, u16, Family, Align, bool, Lang), IDWriteTextFormat>>,
+    formats: RefCell<Cache<(u32, u16, Family, Align, bool, Lang), IDWriteTextFormat, 192>>,
 }
 
 fn d2d_color(c: Rgba) -> D2D1_COLOR_F {
@@ -176,7 +176,7 @@ impl Painter<'_> {
     fn format(&self, size: f32, weight: u16, fam: Family, align: Align, single: bool) -> Option<IDWriteTextFormat> {
         let lang = crate::i18n::current();
         let key = ((size * 10.0) as u32, weight, fam, align, single, lang);
-        if let Some(f) = self.cache.formats.borrow().get(&key) {
+        if let Some(f) = self.cache.formats.borrow_mut().get(&key) {
             return Some(f.clone());
         }
         let family = match fam {

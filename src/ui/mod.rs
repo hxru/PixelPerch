@@ -10,3 +10,4 @@ pub mod curves;
 pub mod touch;
 pub mod hover;
 pub mod scroll;
+pub(crate) mod cache;

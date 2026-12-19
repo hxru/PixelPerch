@@ -1,7 +1,7 @@
 //! App icons for the dock, from the shell (the same icons Windows' own
 //! taskbar and Start show), cached per app.
 
-use std::collections::HashMap;
+use crate::ui::cache::Cache;
 
 use windows::Win32::Foundation::{SIZE, E_FAIL};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
@@ -372,7 +372,8 @@ pub fn shell_name(source: &str) -> Option<String> {
 /// Icons by app (group key) and size; a failed lookup is remembered too.
 #[derive(Default)]
 pub struct IconCache {
-    map: HashMap<(String, i32), Option<ID2D1Bitmap1>>,
+    // Retain frequently drawn normal and magnified icons, not every app ever seen.
+    map: Cache<(String, i32), Option<ID2D1Bitmap1>, 192>,
 }
 
 impl IconCache {

@@ -32,7 +32,7 @@ use super::{now,Side};
 const MAX_EDGE:i32=1920;
 // Only proactively cached native images use the smaller resolution ceiling.
 // Dock-initiated captures retain their existing full-quality policy.
-const CACHED_MAX_EDGE:i32=1600;
+const CACHED_MAX_EDGE:i32=1280;
 fn snapshot_size(w:i32,h:i32,cached:bool)->(i32,i32){
     let edge=if cached{CACHED_MAX_EDGE}else{MAX_EDGE};
     let k=(edge as f32/w.max(h).max(1) as f32).min(1.0);
@@ -571,8 +571,8 @@ mod tests {
     use super::*;
     #[test]
     fn native_snapshot_dimensions_are_bounded_without_upscaling(){
-        assert_eq!(snapshot_size(1920,1080,true),(1600,900));
-        assert_eq!(snapshot_size(1080,1920,true),(900,1600));
+        assert_eq!(snapshot_size(1920,1080,true),(1280,720));
+        assert_eq!(snapshot_size(1080,1920,true),(720,1280));
         assert_eq!(snapshot_size(1920,1080,false),(1920,1080));
         assert_eq!(snapshot_size(900,500,true),(900,500));
     }

@@ -162,6 +162,13 @@ impl TaskPanel {
         self.hist.gpu.push(s.gpu.unwrap_or(0.0));
         self.hist.disk.push(s.disk_bps as f32);
         self.hist.net.push(s.net_bps as f32);
+        // Keep the displayed/recent apps warm, but discard exited/unused
+        // icons if the cache grows during a long-open panel.
+        if self.icons.len() > 128 {
+            let live: std::collections::HashSet<&str> =
+                s.apps.iter().filter_map(|r| r.exe_path.as_deref()).collect();
+            self.icons.retain(|path, _| live.contains(path.as_str()));
+        }
         for path in s.apps.iter().filter_map(|r| r.exe_path.as_ref()) {
             if !self.icons.contains_key(path) {
                 self.icons.insert(path.clone(), exe_icon(ctx.dev, path).ok());
@@ -392,6 +399,10 @@ impl Panel for TaskPanel {
         if let Some(s) = self.sampler.take() {
             s.stop();
         }
+        // Samples and their bitmaps are rebuilt by the sampler on reopen.
+        // Preserve graph histories and any in-progress end-task state.
+        self.icons = HashMap::new();
+        self.sample = None;
         if !matches!(self.end, EndState::Closing { .. }) {
             self.end = EndState::Idle;
         }

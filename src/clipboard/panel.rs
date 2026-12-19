@@ -136,6 +136,7 @@ pub struct ClipPanel {
     paused: bool,
     scroll: f32,
     thumbs: HashMap<u64, ID2D1Bitmap1>,
+    open: bool,
     dirty: bool,
     last_save: u64,
     max_items: usize,
@@ -156,6 +157,7 @@ impl ClipPanel {
             paused: false,
             scroll: 0.0,
             thumbs: HashMap::new(),
+            open: false,
             dirty: false,
             last_save: 0,
             max_items: max,
@@ -235,7 +237,13 @@ impl ClipPanel {
         let dropped = self.store.add(ClipItem { private, app, ..item });
         self.delete_files(dropped);
         self.prune_image_dir();
-        self.load_thumb(id, dev);
+        // The clipboard history is always saved, but its render thumbnails
+        // are useful only while the panel is open.
+        if self.open {
+            let items = &self.store.items;
+            self.thumbs.retain(|id, _| items.iter().any(|item| item.id == *id));
+            self.load_thumb(id, dev);
+        }
         self.scroll = 0.0;
         self.dirty = true;
         self.save(false);
@@ -460,6 +468,7 @@ impl Panel for ClipPanel {
     }
 
     fn on_open(&mut self, ctx: &mut Ctx) {
+        self.open = true;
         let ids: Vec<u64> = self.store.items.iter().take(MAX_THUMBS).map(|i| i.id).collect();
         for id in ids {
             self.load_thumb(id, ctx.dev);
@@ -469,6 +478,8 @@ impl Panel for ClipPanel {
     fn on_close(&mut self, _ctx: &mut Ctx) {
         self.search.release();
         self.clear_armed = None;
+        self.open = false;
+        self.thumbs = HashMap::new();
         self.save(true);
     }
 

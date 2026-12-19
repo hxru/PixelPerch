@@ -704,6 +704,10 @@ impl Panel for MusicPanel {
                 if let (Some(s), None) = (before, snap) {
                     self.last = Some(empty::Last { title: s.title, artist: s.artist, art: self.art.clone() });
                     self.places = empty::places(ctx.dev, &ctx.cfg.music.player, ctx.cfg.taskbar.pinned.as_deref().unwrap_or_default(), ctx.cfg.music.icons_only);
+                } else if snap.is_some() {
+                    // These images are exclusively for the empty player view.
+                    self.last = None;
+                    self.places = Vec::new();
                 }
                 self.update_art(ctx);
                 self.maybe_fetch_lyrics(ctx);

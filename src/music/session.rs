@@ -341,6 +341,14 @@ fn refresh(weak: &Weak<Shared>) {
     }).map(|i|indices[i]);
 
     let snap = pick.and_then(|i| snapshot(&mut st, i));
+    if pick.is_none() {
+        // No followed session. Retain no encoded album art in the service;
+        // the panel has its own small last-played artwork for the empty view.
+        st.art = None;
+        st.art_before = None;
+        st.art_key = None;
+        st.art_tries = 0;
+    }
     if let Ok(mut shown) = shared.shown.lock() {
         *shown = match (&snap, pick) {
             (Some(s), Some(i)) => Shown {
@@ -458,6 +466,8 @@ fn snapshot(st: &mut State, i: usize) -> Option<MediaSnapshot> {
         let read = read_thumbnail(&props).map(Arc::new);
         st.art = choose_art(read, st.art.take(), st.art_before.as_ref(), settled);
         if settled {
+            // Old artwork is no longer needed to reject late browser art.
+            st.art_before = None;
             st.art_tries += 1;
         }
     }

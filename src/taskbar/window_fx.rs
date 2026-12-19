@@ -511,6 +511,9 @@ pub fn finish(){
 pub fn prune(){
     let restore_count=LOCATIONS.with(|c|{
         let mut c=c.borrow_mut();
+        // Closed windows (and recycled HWNDs) cannot use a restore image.
+        // Drop their GPU resources now instead of retaining them until TTL.
+        c.retain(|r| process(HWND(r.hwnd as *mut _))==r.pid);
         let mut count=0;
         for r in c.iter_mut().rev(){
             if let Some(p)=&r.picture {

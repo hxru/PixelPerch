@@ -326,11 +326,32 @@ impl WallPanel {
         }
     }
 
+    // The worker sends the section's picture list before its thumbnails.
+    // Retain only the pictures that can currently be drawn, including Yours.
+    fn prune_thumbs(&mut self) {
+        let pictures = self.shelves.get(&self.section).map(|s| s.pictures.as_slice()).unwrap_or_default();
+        self.thumbs.retain(|pick, _| match pick {
+            Pick::Yours => true,
+            Pick::Picture(id) => pictures.iter().any(|p| &p.id == id),
+        });
+    }
+
+    fn thumb_visible(&self, pick: &Pick) -> bool {
+        self.open && match pick {
+            Pick::Yours => true,
+            Pick::Picture(id) => self.shelves.get(&self.section)
+                .is_some_and(|s| s.pictures.iter().any(|p| &p.id == id)),
+        }
+    }
+
     fn news(&mut self, n: &News, ctx: &Ctx) {
         match n {
-            News::Pictures(s, p) => self.shelves.entry(*s).or_default().pictures = p.clone(),
+            News::Pictures(s, p) => {
+                self.shelves.entry(*s).or_default().pictures = p.clone();
+                if *s == self.section { self.prune_thumbs(); }
+            }
             News::Current(c) => self.current = Some(c.clone()),
-            News::Thumb(..) if !self.open => {}
+            News::Thumb(pick, _) if !self.thumb_visible(pick) => {}
             News::Thumb(pick, b) => match upload_pbgra(ctx.dev, b.w, b.h, &b.px) {
                 Ok(bmp) => {
                     self.thumbs.insert(pick.clone(), bmp);
@@ -424,6 +445,7 @@ impl Panel for WallPanel {
                     return false;
                 }
                 self.section = *s;
+                self.prune_thumbs();
                 self.section_picked = true;
                 self.trouble = None;
                 self.shelf().scroll = 0.0;

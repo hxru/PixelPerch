@@ -1,9 +1,9 @@
 //! Apps' pictures by their AppUserModelID, for notifications (#24): read on
-//! a thread of their own and kept while PixelPerch runs. Until one is ready,
+//! a thread of their own and kept in a bounded cache. Until one is ready,
 //! or when an app has none, callers draw their usual glyph.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::ui::cache::Cache;
 use std::sync::mpsc::{Sender, channel};
 
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
@@ -21,7 +21,7 @@ const PX: i32 = 64;
 
 thread_local! {
     /// None: asked for, or the app has no picture.
-    static ICONS: RefCell<HashMap<String, Option<ID2D1Bitmap1>>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<Cache<String, Option<ID2D1Bitmap1>, 96>> = RefCell::new(Cache::default());
     static ASK: RefCell<Option<Sender<String>>> = const { RefCell::new(None) };
 }
 
@@ -73,13 +73,14 @@ pub fn get(aumid: &str) -> Option<ID2D1Bitmap1> {
 
 /// A picture read on the thread, made ready to draw.
 pub fn add(dev: &RenderDevice, aumid: String, size: (u32, u32), pixels: &[u8]) {
+    // Do not resurrect icons evicted while the background lookup was running.
+    if !ICONS.with_borrow_mut(|icons| icons.get(aumid.as_str()).is_some()) {
+        return;
+    }
     match upload_pbgra(dev, size.0, size.1, pixels) {
         Ok(bmp) => ICONS.with_borrow_mut(|icons| icons.insert(aumid, Some(bmp))),
-        Err(e) => {
-            log::debug(&format!("app icon failed: {e}"));
-            None
-        }
-    };
+        Err(e) => log::debug(&format!("app icon failed: {e}")),
+    }
 }
 
 #[cfg(test)]
