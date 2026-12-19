@@ -483,6 +483,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
 pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,dock:HWND,restoring:bool)->bool{
     finish();
     prune();
+    if !cfg.genie_borderless_capture{genie::reset_borderless_access();}
     if !cfg.window_animations || cfg.window_effect==WindowEffect::Default ||
         (restoring && !cfg.window_animate_restore) || !crate::ui::hover::animations_on(){return false;}
     let hwnd=HWND(h as *mut _);
@@ -540,7 +541,7 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
     };
     let picture=if cfg.window_effect==WindowEffect::Genie{
         let p=if restoring{saved.and_then(|r|r.picture).filter(|p|!p.expired() && p.matches_regions(&regions))}
-            else{genie::capture(dev,hwnd,full,from,&regions)};
+            else{genie::capture(dev,hwnd,full,from,&regions,cfg.genie_borderless_capture)};
         if p.is_none(){
             crate::log::debug("window effect: no usable window image; using native animation");
             return false;

@@ -573,6 +573,7 @@ fn custom_page() -> Page {
             row("Restore delay", "", slider("custom", "smart_restore_ms", 0.0, 1500.0, 25.0, " ms", |c| c.custom.smart_restore_ms.min(1500) as f32)),
             row("Custom Window Animations", "Experimental: click an app icon on the dock", toggle("custom", "window_animations", |c| c.custom.window_animations)).apart(),
             row("Window animation effect", "", Control::Choice { table: "custom", key: "window_effect", options: &[("default","Windows"),("genie","Genie"),("scale","Scale"),("fade_scale","Fade & Scale")], get: |c| c.custom.window_effect.name() }),
+            row("Genie borderless capture", "Request Windows permission to hide the capture outline", toggle("custom", "genie_borderless_capture", |c| c.custom.genie_borderless_capture)),
             row("Minimize animation duration", "", slider("custom", "window_animation_ms", 150.0, 800.0, 25.0, " ms", |c| c.custom.window_duration(false) as f32)),
             row("Animate Restore", "Restore a window previously minimized via the dock", toggle("custom", "window_animate_restore", |c| c.custom.window_animate_restore)),
             row("Restore animation duration", "", slider("custom", "window_restore_animation_ms", 150.0, 800.0, 25.0, " ms", |c| c.custom.window_duration(true) as f32)),

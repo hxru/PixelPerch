@@ -2,9 +2,11 @@
 //! No desktop capture, persistent stream, picker, or file output. The
 //! capture session and frame pool close before a real window is minimized.
 
+use std::cell::RefCell;
 use std::time::{Duration,Instant};
 use windows::core::{Interface,factory};
-use windows::Graphics::Capture::{Direct3D11CaptureFrame,Direct3D11CaptureFramePool,GraphicsCaptureItem,GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFrame,Direct3D11CaptureFramePool,GraphicsCaptureItem,GraphicsCaptureSession,GraphicsCaptureAccess,GraphicsCaptureAccessKind};
+use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Graphics::DirectX::{DirectXPixelFormat,Direct3D11::IDirect3DDevice};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{
@@ -76,11 +78,70 @@ fn capture_rect(full:RectI,outer:Option<RectI>,from:RectI,w:i32,h:i32)->Option<R
     (crop.width()>0 && crop.height()>0).then_some(crop)
 }
 
+// Request consent asynchronously, once per opt-in/capture thread. Keep the
+// operation alive without waiting on a UI thread. Windows alone controls
+// whether the outline may be suppressed; denial keeps the normal session.
+enum BorderAccess {
+    Unrequested,
+    Pending(Box<dyn FnMut()->Option<bool>>),
+    Granted,
+    Denied,
+}
+thread_local! {
+    static BORDER_ACCESS: RefCell<BorderAccess> = const { RefCell::new(BorderAccess::Unrequested) };
+}
+
+pub(super) fn reset_borderless_access(){
+    BORDER_ACCESS.with(|state|{
+        if let Ok(mut state)=state.try_borrow_mut(){*state=BorderAccess::Unrequested;}
+    });
+}
+
+fn borderless_allowed(enabled:bool)->bool{
+    if !enabled{return false;}
+    BORDER_ACCESS.with(|state|{
+        let Ok(mut state)=state.try_borrow_mut()else{return false;};
+        if matches!(&*state,BorderAccess::Unrequested){
+            match GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless){
+                Ok(op)=>{
+                    *state=BorderAccess::Pending(Box::new(move||{
+                        // WinRT AsyncStatus: Started=0, Completed=1.
+                        // The other terminal statuses do not grant access.
+                        match op.Status().map(|status|status.0){
+                            Ok(0)=>None,
+                            Ok(1)=>Some(op.GetResults().map(|access|{
+                                crate::log::debug(&format!("genie WGC: borderless permission result {access:?}"));
+                                access==AppCapabilityAccessStatus::Allowed
+                            }).unwrap_or(false)),
+                            _=>Some(false),
+                        }
+                    }));
+                }
+                Err(e)=>{
+                    crate::log::debug(&format!("genie WGC: borderless permission unavailable ({e})"));
+                    *state=BorderAccess::Denied;
+                }
+            }
+        }
+        match &mut *state{
+            BorderAccess::Pending(poll)=>match poll(){
+                Some(true)=>{*state=BorderAccess::Granted;true}
+                Some(false)=>{*state=BorderAccess::Denied;false}
+                None=>false,
+            },
+            BorderAccess::Granted=>true,
+            _=>false,
+        }
+    })
+}
+
 /// Grab one compositor frame of exactly the clicked HWND. Free-threaded
 /// delivery does not require dispatching messages inside the click handler.
-/// System capture indicators are left alone.
-pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,outer:Option<RectI>,from:RectI,w:i32,h:i32)->Option<Vec<u8>>{
+/// The outline remains enabled unless the user opts in and Windows grants
+/// borderless access.
+pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,outer:Option<RectI>,from:RectI,w:i32,h:i32,borderless:bool)->Option<Vec<u8>>{
     if !GraphicsCaptureSession::IsSupported().ok()?{return None;}
+    let hide_outline=borderless_allowed(borderless);
     let interop=factory::<GraphicsCaptureItem,IGraphicsCaptureItemInterop>().ok()?;
     let item:GraphicsCaptureItem=unsafe{interop.CreateForWindow(hwnd)}.map_err(|e|{
         crate::log::debug(&format!("genie WGC: cannot create window capture item ({e})"));
@@ -94,6 +155,11 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,outer:Option<RectI>
         DirectXPixelFormat::B8G8R8A8UIntNormalized,1,size).ok()?);
     let session=Session(pool.0.CreateCaptureSession(&item).ok()?);
     let _=session.0.SetIsCursorCaptureEnabled(false);
+    if hide_outline{
+        if let Err(e)=session.0.SetIsBorderRequired(false){
+            crate::log::debug(&format!("genie WGC: borderless session unsupported ({e})"));
+        }
+    }
     session.0.StartCapture().ok()?;
     let deadline=Instant::now()+Duration::from_millis(WAIT_MS);
     let frame=loop{

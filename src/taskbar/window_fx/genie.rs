@@ -3,6 +3,7 @@
 //! redraws the image or pushes band positions during playback.
 
 mod wgc;
+pub(super) fn reset_borderless_access(){wgc::reset_borderless_access();}
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 use windows::Foundation::{TimeSpan,TypedEventHandler};
 use windows::Foundation::Numerics::{Vector2,Vector3};
@@ -144,7 +145,7 @@ fn suspect_gdi_header(px:&[u8],w:i32,h:i32)->bool{
 /// images avoid starting a capture session or showing its indicator.
 /// WGC remains the primary route for clipped windows, monitor gaps, and
 /// invalid/visibly incomplete GDI snapshots. No desktop or disk capture.
-pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI])->Option<Snapshot>{
+pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI],borderless:bool)->Option<Snapshot>{
     if unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return None;}
     let mut affinity=0u32;
     if unsafe{GetWindowDisplayAffinity(hwnd,&mut affinity)}.is_ok() && affinity!=0{
@@ -181,7 +182,7 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:
             }
         }
     }
-    let px=if let Some(mut px)=wgc::capture(dev,hwnd,full,outer,from,w,h){
+    let px=if let Some(mut px)=wgc::capture(dev,hwnd,full,outer,from,w,h,borderless){
         // A blank composed frame can mean protected content. Don't fall
         // back to a different capture route to reveal these pixels.
         if !mask_wgc_pixels(&mut px,w,h,from,regions){
