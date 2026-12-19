@@ -112,6 +112,8 @@ const TIMER_GENIE_CACHE: usize = 73;
 const GENIE_CACHE_DEBOUNCE_MS:u32=150;
 const GENIE_CACHE_BUSY_RETRY_MS:u32=180;
 const GENIE_CACHE_REFRESH_MS:u32=4_000;
+// A cheap foreground check also covers coalesced/missed activation messages.
+const GENIE_CACHE_CHECK_MS:u32=500;
 const NET_MS: u32 = 1000;
 const LANG_MS: u32 = 300;
 const DEAD_MS: u32 = 1000;
@@ -293,6 +295,7 @@ struct Host {
     lang_target: isize,
     /// The bar (raw HWND) the shell hook reports to.
     watching: Option<isize>,
+    genie_last_attempt:Option<(isize,std::time::Instant)>,
     icons: icons::IconCache,
     flyout: Option<buttons::OpenFlyout>,
     /// The last flyout to close, and when (ms since boot).
@@ -552,6 +555,7 @@ impl Host {
             front: None,
             lang_target: 0,
             watching: None,
+            genie_last_attempt:None,
             icons: icons::IconCache::default(),
             flyout: None,
             last_close: None,
@@ -922,6 +926,7 @@ impl Host {
             self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
         }
         if front != self.front {
+            self.genie_last_attempt=None;
             if let Some(h)=front{window_fx::forget_restored(h,self.native_genie_enabled());}
             self.front = front;
             self.bars.iter().for_each(Bar::raise_strip);
@@ -945,6 +950,7 @@ impl Host {
     }
 
     fn on_displays_changed(&mut self) {
+        self.genie_last_attempt=None;
         let all = monitors::enumerate();
         let wanted = geometry::wanted_monitors(&all, self.cfg.monitors);
         let ids: Vec<String> = self.bars.iter().map(|b| b.monitor.id.clone()).collect();
@@ -1027,6 +1033,7 @@ impl Host {
         if first == self.watching {
             return;
         }
+        self.genie_last_attempt=None;
         if let Some(old) = self.watching.take() {
             winwatch::stop(HWND(old as *mut _));
             SHELL_MSG.set(0);
@@ -1058,13 +1065,16 @@ impl Host {
         if let Some(h)=self.watching{
             unsafe{let _=KillTimer(Some(HWND(h as *mut _)),TIMER_GENIE_CACHE);}
         }
-        window_fx::clear_external();
         if winwatch::sync_genie_hook(enabled){
+            // Unrelated config syncs must not destroy a fresh image.
             self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
+        }else{
+            self.genie_last_attempt=None;
+            window_fx::clear_external();
         }
     }
 
-    fn on_genie_cache_timer(&self,hwnd:HWND){
+    fn on_genie_cache_timer(&mut self,hwnd:HWND){
         if self.watching!=Some(hwnd.0 as isize){
             unsafe{let _=KillTimer(Some(hwnd),TIMER_GENIE_CACHE);}
             return;
@@ -1072,10 +1082,11 @@ impl Host {
         if !self.native_genie_enabled(){
             unsafe{let _=KillTimer(Some(hwnd),TIMER_GENIE_CACHE);}
             window_fx::clear_external();
+            self.genie_last_attempt=None;
             winwatch::sync_genie_hook(false);
             return;
         }
-        self.arm_genie_cache(GENIE_CACHE_REFRESH_MS);
+        self.arm_genie_cache(GENIE_CACHE_CHECK_MS);
         if !winwatch::sync_genie_hook(true){window_fx::clear_external();return;}
         window_fx::prune();
         // Restore handoffs can still own the compositor when the first timer
@@ -1085,13 +1096,29 @@ impl Host {
             return;
         }
         let Some(h)=winwatch::foreground().filter(|h|self.tasks.window(*h).is_some() && !self.is_ours(*h))else{
-            window_fx::clear_external();return;
+            // Foreground can briefly be the desktop, menu, or our overlay.
+            // Keep other recent images until they expire naturally.
+            return;
         };
+        let due=match self.genie_last_attempt{
+            Some((last,when)) if last==h=>{
+                let elapsed=when.elapsed().as_millis();
+                elapsed>=GENIE_CACHE_REFRESH_MS as u128 ||
+                    (elapsed>=GENIE_CACHE_CHECK_MS as u128 &&
+                        window_fx::external_bounds(h).is_some() &&
+                        window_fx::external_needs_refresh(h))
+            }
+            _=>true,
+        };
+        if !due{return;}
         // Only capture a task that has a visible dock destination.
         if !self.bars.iter().enumerate().any(|(i,b)|b.hiding.place()==Place::Out &&
             self.bar_groups(i).iter().take(b.shown_tasks()).any(|g|g.windows.contains(&h))){
-            window_fx::clear_external();return;
+            return;
         }
+        // The 500 ms check is not a capture loop. Failed captures and unchanged
+        // windows are throttled; a new foreground HWND can capture immediately.
+        self.genie_last_attempt=Some((h,std::time::Instant::now()));
         window_fx::refresh_external(&self.dev,&self.custom,h);
     }
 
@@ -1100,8 +1127,10 @@ impl Host {
         // Focus may move as part of minimizing; do not depend on a separate
         // foreground notification to prepare the next eligible window.
         self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
+        if self.genie_last_attempt.is_some_and(|(last,_)|last==h){self.genie_last_attempt=None;}
         let Some(source)=window_fx::external_bounds(h)else{
-            crate::log::debug(&format!("genie native: minimize event hwnd={h}; no fresh snapshot"));
+            crate::log::debug(&format!("genie native: minimize event hwnd={h}; no fresh snapshot; retained=[{}] foreground={:?}",
+                window_fx::external_cache_state(),winwatch::foreground()));
             return;
         };
         // Prefer the dock on the display with the most visible window area.

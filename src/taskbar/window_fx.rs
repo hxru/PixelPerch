@@ -51,6 +51,12 @@ const MINIMIZE_PREPARE_MS:u64=36;
 const MINIMIZE_PREPARE_MAX_MS:u64=180;
 // One foreground image, at most five seconds old; existing restore cache unchanged.
 const EXTERNAL_FRESH_MS:u64=5_000;
+// Keep the 10D total retained-image ceiling, sharing it between the two caches.
+const EXTERNAL_RECENT_LIMIT:usize=2;
+const TOTAL_CACHED_IMAGES:usize=3;
+fn external_capacity(restore_count:usize)->usize{
+    EXTERNAL_RECENT_LIMIT.min(TOTAL_CACHED_IMAGES.saturating_sub(restore_count))
+}
 const EXTERNAL_EVENT_MAX_MS:u32=250;
 fn fresh_external_event(now:u32,event:u32)->bool{now.wrapping_sub(event)<=EXTERNAL_EVENT_MAX_MS}
 
@@ -73,7 +79,7 @@ struct ExternalSnapshot {
 }
 
 thread_local! {
-    static EXTERNAL:RefCell<Option<ExternalSnapshot>>=const{RefCell::new(None)};
+    static EXTERNAL:RefCell<VecDeque<ExternalSnapshot>>=const{RefCell::new(VecDeque::new())};
     static ACTIVE:RefCell<Option<Motion>>=const{RefCell::new(None)};
     // Geometry and at most two short-lived GPU window images, never on disk.
     static LOCATIONS:RefCell<VecDeque<Location>>=const{RefCell::new(VecDeque::new())};
@@ -495,11 +501,7 @@ pub fn finish(){
 /// A window brought forward by the user outside the dock no longer has a
 /// reliable saved minimisation rectangle.
 pub fn prune(){
-    EXTERNAL.with(|c|{
-        let mut c=c.borrow_mut();
-        if c.as_ref().is_some_and(|s|now().saturating_sub(s.captured)>EXTERNAL_FRESH_MS){*c=None;}
-    });
-    LOCATIONS.with(|c|{
+    let restore_count=LOCATIONS.with(|c|{
         let mut c=c.borrow_mut();
         let mut count=0;
         for r in c.iter_mut().rev(){
@@ -507,6 +509,20 @@ pub fn prune(){
                 if p.expired() || count>=2 {r.picture=None;}
                 else {count+=1;}
             }
+        }
+        count
+    });
+    let tick=now();
+    EXTERNAL.with(|c|{
+        let mut c=c.borrow_mut();
+        c.retain(|s|tick.saturating_sub(s.captured)<=EXTERNAL_FRESH_MS
+            && process(HWND(s.hwnd as *mut _))==s.pid);
+        let limit=external_capacity(restore_count);
+        while c.len()>limit{
+            // A minimized cached HWND might be awaiting its passive event.
+            // Keep it preferentially; otherwise evict the oldest image.
+            let i=c.iter().position(|s|!unsafe{IsIconic(HWND(s.hwnd as *mut _))}.as_bool()).unwrap_or(0);
+            c.remove(i);
         }
     });
 }
@@ -576,12 +592,23 @@ pub fn external_enabled(cfg:&CustomCfg)->bool{
         && std::env::var_os("PIXELPERCH_DISABLE_UNIVERSAL_GENIE").is_none()
 }
 
-pub fn clear_external(){EXTERNAL.with(|c|*c.borrow_mut()=None);}
-pub fn discard_external(h:isize){
+pub fn clear_external(){EXTERNAL.with(|c|c.borrow_mut().clear());}
+pub fn discard_external(h:isize){EXTERNAL.with(|c|c.borrow_mut().retain(|s|s.hwnd!=h));}
+
+fn remember_external(s:ExternalSnapshot){
     EXTERNAL.with(|c|{
         let mut c=c.borrow_mut();
-        if c.as_ref().is_some_and(|s|s.hwnd==h){*c=None;}
+        c.retain(|r|r.hwnd!=s.hwnd);
+        c.push_back(s);
     });
+    prune();
+}
+
+/// Report only opaque window identity and cache age, never window content.
+pub fn external_cache_state()->String{
+    let tick=now();
+    EXTERNAL.with(|c|c.borrow().iter().map(|s|format!("{}:{}ms",s.hwnd,tick.saturating_sub(s.captured)))
+        .collect::<Vec<_>>().join(","))
 }
 
 fn active_motion()->bool{
@@ -592,7 +619,7 @@ pub fn external_capture_busy()->bool{active_motion()}
 
 pub fn external_needs_refresh(h:isize)->bool{
     let hwnd=HWND(h as *mut _);
-    EXTERNAL.with(|c|!c.borrow().as_ref().is_some_and(|s|
+    EXTERNAL.with(|c|!c.borrow().iter().any(|s|
         s.hwnd==h && s.pid==process(hwnd) && bounds(hwnd)==Some(s.full)
         && now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS))
 }
@@ -617,16 +644,12 @@ pub fn seed_external_from_restore(h:isize){
     let Some(picture)=saved else{return;};
     let captured=picture.captured_at();
     if now().saturating_sub(captured)>EXTERNAL_FRESH_MS || !picture.matches_regions(&regions){return;}
-    EXTERNAL.with(|c|{
-        let mut c=c.borrow_mut();
-        if c.as_ref().is_some_and(|s|
-            now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS &&
-            ((s.hwnd==h && s.pid==pid && s.full==full && s.captured>=captured)
-                || (s.hwnd!=h && process(HWND(s.hwnd as *mut _))==s.pid
-                    && unsafe{IsIconic(HWND(s.hwnd as *mut _))}.as_bool()))){return;}
-        *c=Some(ExternalSnapshot{hwnd:h,pid,full,visible,regions,captured,picture});
+    if EXTERNAL.with(|c|c.borrow().iter().any(|s|
+        s.hwnd==h && s.pid==pid && s.full==full && s.captured>=captured)){return;}
+    remember_external(ExternalSnapshot{hwnd:h,pid,full,visible,regions,captured,picture});
+    if external_bounds(h).is_some(){
         crate::log::debug(&format!("genie native: reused recent restore image hwnd={h} age_ms={}",now().saturating_sub(captured)));
-    });
+    }
 }
 
 // Called at a debounced foreground change / periodic refresh, never from
@@ -644,26 +667,26 @@ pub fn refresh_external(dev:&RenderDevice,cfg:&CustomCfg,h:isize){
     let Some((visible,regions))=visible_genie_geometry(full,&displays)else{return;};
     // Keep a matching recent image until the new capture succeeds. A failed
     // refresh is not a reason to lose an otherwise usable snapshot.
-    EXTERNAL.with(|c|{
-        let mut c=c.borrow_mut();
-        if c.as_ref().is_some_and(|s|s.hwnd==h &&
-            (s.pid!=pid || s.full!=full || s.regions!=regions)){*c=None;}
-    });
+    EXTERNAL.with(|c|c.borrow_mut().retain(|s|s.hwnd!=h ||
+        (s.pid==pid && s.full==full && s.regions==regions)));
     let started=now();
     let Some(picture)=genie::capture_cached(dev,hwnd,full,visible,&regions)else{
-        crate::log::debug("genie native: no usable borderless foreground image");
+        crate::log::debug(&format!("genie native: no usable borderless foreground image hwnd={h}"));
         return;
     };
     if process(hwnd)!=pid || bounds(hwnd)!=Some(full) || unsafe{GetForegroundWindow()!=hwnd
-        || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return;}
-    EXTERNAL.with(|c|*c.borrow_mut()=Some(ExternalSnapshot{
+        || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{
+        crate::log::debug(&format!("genie native: foreground changed during capture hwnd={h}"));
+        return;
+    }
+    remember_external(ExternalSnapshot{
         hwnd:h,pid,full,visible,regions,captured:now(),picture
-    }));
+    });
     crate::log::debug(&format!("genie native: foreground image ready hwnd={h} capture_ms={}",now().saturating_sub(started)));
 }
 
 pub fn external_bounds(h:isize)->Option<RectI>{
-    EXTERNAL.with(|c|c.borrow().as_ref().filter(|s|s.hwnd==h
+    EXTERNAL.with(|c|c.borrow().iter().find(|s|s.hwnd==h
         && now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS).map(|s|s.visible))
 }
 
@@ -679,7 +702,8 @@ pub fn play_external(dev:&RenderDevice,cfg:&CustomCfg,h:isize,event_time:u32,
     }
     let saved=EXTERNAL.with(|c|{
         let mut c=c.borrow_mut();
-        if c.as_ref().is_some_and(|s|s.hwnd==h){c.take()}else{None}
+        let i=c.iter().position(|s|s.hwnd==h)?;
+        c.remove(i)
     });
     let Some(s)=saved else{return false;};
     let hwnd=HWND(h as *mut _);
@@ -839,6 +863,12 @@ fn remember_location(h:isize,pid:u32,rect:RectI,picture:Option<genie::Snapshot>)
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn external_cache_shares_the_existing_three_image_budget(){
+        assert_eq!(external_capacity(0),2);
+        assert_eq!(external_capacity(1),2);
+        assert_eq!(external_capacity(2),1);
+    }
     #[test]
     fn external_minimize_events_are_recent_even_across_tick_wrap(){
         assert!(fresh_external_event(1200,1000));
