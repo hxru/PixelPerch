@@ -40,6 +40,8 @@ pub const WM_APP_PINS: u32 = WM_APP + 13;
 /// The network connection changed, for the dock's network button.
 pub const WM_APP_NET: u32 = WM_APP + 14;
 pub const WM_APP_CONFIG_REFRESH: u32 = WM_APP + 15;
+/// Verified native minimize-button click: HWND in wParam, owner PID in lParam.
+pub const WM_APP_TITLEBAR_MINIMIZE: u32 = WM_APP + 16;
 
 #[derive(Debug)]
 pub enum AppEvent {

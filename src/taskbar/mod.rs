@@ -30,6 +30,7 @@ pub mod lens;
 mod jump_list;
 mod jumplist;
 pub mod numkeys;
+mod titlebar;
 pub mod peek;
 mod peekbar;
 mod quick;
@@ -72,7 +73,7 @@ use windows::core::w;
 
 use crate::config::{BatteryOpens, Config, TaskbarCfg, Theme};
 use crate::controls::system::send_keys;
-use crate::events::{AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_APPBAR, WM_APP_NET, WM_APP_NUMBER, WM_APP_PINS, WM_APP_TASKS};
+use crate::events::{AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_APPBAR, WM_APP_NET, WM_APP_NUMBER, WM_APP_PINS, WM_APP_TASKS, WM_APP_TITLEBAR_MINIMIZE};
 use windows::Win32::UI::Shell::ABN_POSCHANGED;
 use crate::layout::RectI;
 use crate::log;
@@ -181,6 +182,7 @@ enum Deferred {
     Notifications(Vec<NotifItem>),
     /// Win and a digit (the app, and whether for a new window).
     Number(usize, bool),
+    TitlebarMinimize(isize, u32),
 }
 
 thread_local! {
@@ -316,6 +318,7 @@ struct Host {
     over: drop::DragOver,
     /// Win+1 to 9, while ours replaces Windows' taskbar.
     number_keys: Option<numkeys::NumberKeys>,
+    titlebar_clicks: Option<titlebar::TitlebarClicks>,
 }
 
 /// Runs `f` on the host unless it is already running; `None` when busy.
@@ -354,6 +357,10 @@ fn run(job: Deferred) {
         Deferred::Explorer => slot.iter_mut().for_each(Host::check_explorer),
         Deferred::Notifications(all) => slot.iter_mut().for_each(|h| h.on_notifications(&all)),
         Deferred::Number(n, new) => slot.iter_mut().for_each(|h| h.on_number(n, new)),
+        Deferred::TitlebarMinimize(w, pid) => {
+            if let Some(h)=slot.as_mut(){h.on_titlebar_minimize(w,pid);}
+            else if titlebar::valid_source(w,pid){titlebar::native_minimize(w,false);}
+        },
         Deferred::Pins => slot.iter_mut().for_each(Host::on_windows_pins),
         Deferred::Net => slot.iter_mut().for_each(Host::on_net_changed),
     });
@@ -374,6 +381,7 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
         h.cfg = cfg.taskbar.clone();
         if h.custom.window_animations!=cfg.custom.window_animations || h.custom.window_effect!=cfg.custom.window_effect {window_fx::finish();}
         h.custom = cfg.custom.clone();
+        h.sync_titlebar_clicks();
         PACE.with(|p| p.set(h.cfg.speed.pace()));
         h.bars.iter_mut().for_each(|b| b.visual.set_pace(h.cfg.speed.pace()));
         if pins_changed {
@@ -435,6 +443,7 @@ pub fn enabled() -> bool {
 pub fn set_paused(paused: bool) {
     if paused {window_fx::finish();}
     PAUSED.with(|p| p.set(paused));
+    titlebar::set_paused(paused);
 }
 
 /// Whether the island is paused, as `App` last said.
@@ -475,6 +484,10 @@ pub fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         if msg == WM_APP_NUMBER {
             QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Number(wp.0, lp.0 != 0)));
+            return Some(LRESULT(0));
+        }
+        if msg == WM_APP_TITLEBAR_MINIMIZE {
+            QUEUE.with_borrow_mut(|q| q.push_back(Deferred::TitlebarMinimize(wp.0 as isize, lp.0 as u32)));
             return Some(LRESULT(0));
         }
         if is_explorer_news(msg, wp) {
@@ -549,6 +562,7 @@ impl Host {
             flyout_press: None,
             over: drop::DragOver::default(),
             number_keys: None,
+            titlebar_clicks: None,
         };
         if mode == Mode::Real {
             // The watchdog first: from the moment Windows' bar is hidden,
@@ -785,6 +799,21 @@ impl Host {
         for i in 0..self.bars.len() {
             self.redraw(i);
         }
+        self.publish_titlebar_targets();
+    }
+
+    fn publish_titlebar_targets(&self){
+        if self.titlebar_clicks.is_none(){return;}
+        let mut found=Vec::new();
+        for (i,b) in self.bars.iter().enumerate(){
+            if b.hiding.place()!=Place::Out{continue;}
+            for (g,group) in self.bar_groups(i).iter().take(b.shown_tasks()).enumerate(){
+                if b.part_on_screen(BarHit::Task(g)).is_some(){found.extend(group.windows.iter().copied());}
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        titlebar::publish_eligible(found);
     }
 
     fn arm_tray_guard(&self) {
@@ -1017,6 +1046,66 @@ impl Host {
             self.watching = first;
         }
         self.watch_numbers();
+        self.sync_titlebar_clicks();
+    }
+
+    /// Experimental 10B branch: no new config keys, so rolling back to
+    /// 9H is safe. It follows the existing Genie switch, and the hook
+    /// is removed when another effect is selected or the dock exits.
+    fn sync_titlebar_clicks(&mut self) {
+        let enabled=self.mode==Mode::Real && self.custom.window_animations
+            && self.custom.window_effect==crate::config::WindowEffect::Genie
+            && std::env::var_os("PIXELPERCH_DISABLE_TITLEBAR_GENIE").is_none();
+        let Some(b)=self.bars.first().filter(|_| enabled)else{
+            self.titlebar_clicks=None;
+            return;
+        };
+        match &self.titlebar_clicks{
+            Some(k)=>k.report_to(b.hwnd),
+            None=>match titlebar::TitlebarClicks::start(b.hwnd){
+                Ok(k)=>{self.titlebar_clicks=Some(k);log::debug("genie titlebar: experimental hook ready");}
+                Err(e)=>log::debug(&format!("genie titlebar: {e}")),
+            },
+        }
+        self.publish_titlebar_targets();
+    }
+
+    /// Only a genuinely verified button click reaches here. If no
+    /// visible icon is available, or capture/animation setup fails,
+    /// hand the original minimize command back to the target app.
+    fn on_titlebar_minimize(&mut self,w:isize,pid:u32) {
+        if !titlebar::valid_source(w,pid){return;}
+        let enabled=self.mode==Mode::Real && !paused() && self.custom.window_animations
+            && self.custom.window_effect==crate::config::WindowEffect::Genie;
+        if enabled && self.titlebar_clicks.is_some(){
+            let mut r=windows::Win32::Foundation::RECT::default();
+            let got=unsafe{windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(w as *mut _),&mut r)}.is_ok();
+            if got{
+                // Prefer the dock on the window's own monitor (largest
+                // intersection). A main-screen-only dock is also valid.
+                let target=self.bars.iter().enumerate().filter_map(|(i,b)|{
+                    if b.hiding.place()!=Place::Out{return None;}
+                    let g=self.bar_groups(i).iter().position(|g|g.windows.contains(&w))?;
+                    if g>=b.shown_tasks(){return None;}
+                    let anchor=b.part_on_screen(BarHit::Task(g))?;
+                    let m=b.monitor.rect;
+                    let iw=(i64::from(r.right.min(m.right))-i64::from(r.left.max(m.left))).max(0);
+                    let ih=(i64::from(r.bottom.min(m.bottom))-i64::from(r.top.max(m.top))).max(0);
+                    Some((iw.saturating_mul(ih),i,anchor))
+                }).max_by_key(|(area,_,_)|*area);
+                if let Some((_,i,a))=target{
+                    let b=&self.bars[i];
+                    if window_fx::play_titlebar(&self.dev,&self.custom,w,a,b.monitor.rect,self.side,b.hwnd){
+                        log::debug("genie titlebar: animation accepted");
+                        return;
+                    }
+                }
+            }
+        }
+        if titlebar::valid_source(w,pid){
+            log::debug("genie titlebar: using native minimize");
+            titlebar::native_minimize(w,false);
+        }
     }
 
     /// Win+1 to 9 are reported to the first bar too.
@@ -1221,6 +1310,7 @@ impl Host {
             WM_TIMER if wp.0 == TIMER_LENS => self.on_lens_timer(i),
             WM_TIMER if wp.0 == TIMER_TRAY_GUARD => self.guard_windows_taskbar(),
             WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
+            WM_APP_TITLEBAR_MINIMIZE => self.on_titlebar_minimize(wp.0 as isize, lp.0 as u32),
             WM_APP_PINS => self.on_windows_pins(),
             WM_APP_NET => self.on_net_changed(),
             WM_TIMER if wp.0 == TIMER_NET => self.on_speed_timer(),
@@ -1412,6 +1502,7 @@ impl Drop for Host {
     /// ends the watchdog.
     fn drop(&mut self) {
         window_fx::cancel();
+        self.titlebar_clicks = None;
         self.number_keys = None;
         // Apps' icons go back to Windows' bar alone before it returns.
         self.tray = None;

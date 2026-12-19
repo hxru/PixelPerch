@@ -331,6 +331,7 @@ struct MinimizeHandoff {
     picture:Option<genie::Snapshot>,
     full:RectI,
     foreground:HWND,
+    titlebar:bool,
 }
 
 struct Motion {
@@ -368,12 +369,12 @@ impl Motion {
             // Windows minimize so a half-prepared image cannot flash.
             crate::log::debug("genie: minimize preparation unavailable; using Windows");
             self.overlay.hide();
-            winwatch::minimize(self.h);
+            if p.titlebar{super::titlebar::native_minimize(self.h,false);}else{winwatch::minimize(self.h);}
             return false;
         }
         flush_handoff();
         let native=NativeTransitionGuard::acquire(hwnd,self.pid);
-        winwatch::minimize(self.h);
+        if p.titlebar{super::titlebar::native_minimize(self.h,true);}else{winwatch::minimize(self.h);}
         flush_handoff();
         drop(native);
         if !self.valid() || !unsafe{IsIconic(hwnd)}.as_bool(){return false;}
@@ -457,7 +458,7 @@ impl Motion {
             // minimize without leaving a delayed native action behind.
             self.overlay.hide();
             if self.pending_source_valid(&p){
-                winwatch::minimize(self.h);
+                if p.titlebar{super::titlebar::native_minimize(self.h,false);}else{winwatch::minimize(self.h);}
             }
             return;
         }
@@ -549,8 +550,19 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
 }
 
 /// Only called for explicit task-icon clicks, never for shell events.
-/// Restore requires a location from a successful dock minimise.
+/// Restore requires a location from a successful Genie minimise.
 pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,dock:HWND,restoring:bool)->bool{
+    play_impl(dev,cfg,h,anchor,monitor,side,dock,restoring,false)
+}
+
+/// Verified standard title-bar minimize button: same renderer and geometry
+/// as 9H, but issue the target's native command rather than ShowWindow.
+pub(super) fn play_titlebar(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,dock:HWND)->bool{
+    if cfg.window_effect!=WindowEffect::Genie{return false;}
+    play_impl(dev,cfg,h,anchor,monitor,side,dock,false,true)
+}
+
+fn play_impl(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,side:Side,dock:HWND,restoring:bool,titlebar:bool)->bool{
     finish();
     prune();
     if !cfg.genie_borderless_capture{genie::reset_borderless_access();}
@@ -643,7 +655,7 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
             crate::log::debug("genie: minimize preparation could not start; using Windows");
             return false;
         }
-        let pending_minimize=Some(MinimizeHandoff{picture,full,foreground:unsafe{GetForegroundWindow()}});
+        let pending_minimize=Some(MinimizeHandoff{picture,full,foreground:unsafe{GetForegroundWindow()},titlebar});
         let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration,handoff:None,pending_minimize};
         ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
         return true;
