@@ -113,11 +113,37 @@ fn mask_wgc_pixels(px:&mut [u8],w:i32,h:i32,from:RectI,regions:&[RectI])->bool{
     distinct
 }
 
-/// Capture the exact window selected by the dock. WGC reads the composed
-/// window (including modern GPU-rendered content and frame), independent
-/// of the edge of a display. GDI remains a limited foreground-only
-/// fallback for unsupported/no-frame systems. Never use a desktop DC or
-/// PrintWindow on a foreign process, and never store a capture on disk.
+/// A window entirely visible in the physical display union can usually
+/// use the fast window-DC route. Edge/gap crops that needed WGC in 9E keep
+/// their WGC-first path to avoid reintroducing those missing animations.
+fn prefer_gdi(full:RectI,from:RectI,regions:&[RectI])->bool{
+    full==from && regions.len()==1 && regions[0]==from
+}
+
+/// Detect the conspicuous empty black title strip seen in legacy GDI
+/// captures. This is conservative: only almost-pure-black rows across
+/// practically the full width count. Ordinary dark gray title bars do not.
+fn suspect_gdi_header(px:&[u8],w:i32,h:i32)->bool{
+    if w<64 || h<64 || px.len()!=w as usize*h as usize*4{return false;}
+    let w=w as usize;let h=h as usize;
+    let inset=(w/50).max(2);
+    let width=w-2*inset;
+    let limit=(h/6).clamp(6,60);
+    let mut rows=0;
+    for y in 0..limit {
+        let row=&px[(y*w+inset)*4..(y*w+w-inset)*4];
+        let black=row.chunks_exact(4).filter(|p|p[0]<=3 && p[1]<=3 && p[2]<=3).count();
+        if black*100<width*98{break;}
+        rows+=1;
+    }
+    // A single-pixel black border or tiny rounded top corner is fine.
+    rows>=6
+}
+
+/// Capture the exact window selected by the dock. Ordinary, usable GDI
+/// images avoid starting a capture session or showing its indicator.
+/// WGC remains the primary route for clipped windows, monitor gaps, and
+/// invalid/visibly incomplete GDI snapshots. No desktop or disk capture.
 pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:&[RectI])->Option<Snapshot>{
     if unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return None;}
     let mut affinity=0u32;
@@ -137,16 +163,40 @@ pub(super) fn capture(dev:&RenderDevice,hwnd:HWND,full:RectI,from:RectI,regions:
     let w=(sw as f32*k).round().max(1.0) as i32;
     let h=(sh as f32*k).round().max(1.0) as i32;
 
+    // Keep a usable legacy candidate in RAM only for this click. If its
+    // title bar looks incomplete, try WGC first, but still allow the
+    // old image when WGC is unavailable (not when WGC returned blank).
+    let mut legacy=None;
+    let gdi_first=prefer_gdi(full,from,regions);
+    if gdi_first{
+        if let Some(mut px)=outer.and_then(|r|capture_gdi(hwnd,r,from,regions,w,h)){
+            if mask_visible_pixels(&mut px,w,h,from,regions){
+                if !suspect_gdi_header(&px,w,h){
+                    crate::log::debug("genie: usable window DC; no WGC session needed");
+                    let bitmap=upload_pbgra(dev,w as u32,h as u32,&px).ok()?;
+                    return Some(Snapshot{bitmap,w,h,made:now(),regions:regions.to_vec()});
+                }
+                legacy=Some(px);
+                crate::log::debug("genie: suspected incomplete DC header; trying WGC");
+            }
+        }
+    }
     let px=if let Some(mut px)=wgc::capture(dev,hwnd,full,outer,from,w,h){
-        // A blank composed frame can mean protected content. Don't try a
-        // different capture route to reveal pixels if WGC returned blank.
+        // A blank composed frame can mean protected content. Don't fall
+        // back to a different capture route to reveal these pixels.
         if !mask_wgc_pixels(&mut px,w,h,from,regions){
             crate::log::debug("genie: composed window frame blank; using Windows");
             return None;
         }
         crate::log::debug("genie: window snapshot via Windows Graphics Capture");
         px
+    }else if let Some(px)=legacy{
+        crate::log::debug("genie: WGC unavailable; retaining usable DC image");
+        px
     }else{
+        // The clipped/gap path still has the 9E per-region DC fallback.
+        // For a simple window the first DC attempt already failed.
+        if gdi_first{return None;}
         crate::log::debug("genie: composed frame unavailable; trying window DC");
         let mut px=capture_gdi(hwnd,outer?,from,regions,w,h)?;
         if !mask_visible_pixels(&mut px,w,h,from,regions){return None;}
@@ -355,6 +405,35 @@ impl Surface {
         Ok(())
     }
     pub(super) fn completed(&self)->bool{self.completed.load(Ordering::Acquire)}
+
+    /// Hold the precise fully open window image while the actual app
+    /// restores underneath it. Stop both compositor expressions that
+    /// control the master phase/opacity before the handoff fade.
+    pub(super) fn hold_open(&self)->bool{
+        let held=(||->Result<()>{
+            self.clock.StopAnimation(&HSTRING::from("phase"))?;
+            self.clock.InsertScalar(&HSTRING::from("phase"),0.0)?;
+            self.group.StopAnimation(&HSTRING::from("Opacity"))?;
+            self.group.SetOpacity(1.0)?;
+            Ok(())
+        })();
+        held.is_ok()
+    }
+
+    /// A short compositor-only blend to the actual restored window,
+    /// avoiding a hard cut between the temporary image and the app.
+    pub(super) fn fade_handoff(&self,duration:u64)->bool{
+        let result=(||->Result<()>{
+            let a=self.compositor.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0,1.0)?;
+            let easing=self.compositor.CreateCubicBezierEasingFunction(Vector2{x:0.25,y:0.0},Vector2{x:0.75,y:1.0})?;
+            a.InsertKeyFrameWithEasingFunction(1.0,0.0,&easing)?;
+            a.SetDuration(TimeSpan{duration:duration as i64*10_000})?;
+            self.group.StartAnimation(&HSTRING::from("Opacity"),&a)?;
+            Ok(())
+        })();
+        result.is_ok()
+    }
 }
 impl Drop for Surface {
     fn drop(&mut self){
@@ -427,6 +506,29 @@ mod tests {
         assert!(mask_wgc_pixels(&mut px,4,2,from,&regions));
         assert_eq!(&px[16..24],&[0,0,0,0,0,0,0,0]);
         assert_eq!(px[3],100);
+    }
+    #[test]
+    fn hybrid_keeps_wgc_priority_for_cropped_or_masked_windows(){
+        let full=RectI{left:0,top:0,right:800,bottom:600};
+        assert!(prefer_gdi(full,full,&[full]));
+        let crop=RectI{left:200,..full};
+        assert!(!prefer_gdi(full,crop,&[crop]));
+        assert!(!prefer_gdi(full,full,&[RectI{right:400,bottom:300,..full},RectI{left:400,..full}]));
+    }
+    #[test]
+    fn hybrid_detects_blank_black_header_not_normal_dark_gray(){
+        let w=120;let h=90;
+        let mut px=vec![30u8;w*h*4];
+        assert!(!suspect_gdi_header(&px,w as i32,h as i32));
+        // Normal one-pixel border doesn't merit a capture session.
+        px[..w*4].fill(0);
+        assert!(!suspect_gdi_header(&px,w as i32,h as i32));
+        // Missing non-client content creates a tall full-width black bar.
+        px[..w*12*4].fill(0);
+        assert!(suspect_gdi_header(&px,w as i32,h as i32));
+        // A title with visible text or controls is not blank.
+        for y in 0..12 {for x in 20..40{px[(y*w+x)*4]=200;}}
+        assert!(!suspect_gdi_header(&px,w as i32,h as i32));
     }
     #[test]
     fn adjacent_view_clips_overlap_but_never_exceed_the_source(){

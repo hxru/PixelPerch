@@ -20,7 +20,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     GWL_EXSTYLE,
     HWND_TOPMOST, IsIconic, IsWindowVisible, KillTimer, MA_NOACTIVATE,
     RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
@@ -40,6 +40,11 @@ const FRAME_MS:u32=16;
 #[cfg(test)]
 const STRIPS:usize=genie::BANDS;
 const REMEMBERED:usize=32;
+// Deformation duration remains user-configurable. Only the final image
+// handoff uses a short compositor blend, with a bounded watchdog.
+const HANDOFF_HOLD_MS:u64=24;
+const HANDOFF_FADE_MS:u64=64;
+const HANDOFF_MAX_MS:u64=160;
 
 #[derive(Clone)]
 struct Location {
@@ -301,6 +306,19 @@ impl Drop for Overlay {
     }
 }
 
+/// Only created after the actual app has been told to restore. A new click,
+/// topology change or shutdown can drop the overlay immediately without
+/// restoring that same window a second time.
+struct RestoreHandoff {
+    started:Instant,
+    fading:Option<Instant>,
+}
+
+fn matching_handoff_rect(a:RectI,b:RectI)->bool{
+    [(a.left,b.left),(a.top,b.top),(a.right,b.right),(a.bottom,b.bottom)]
+        .iter().all(|(x,y)|(*x as i64-*y as i64).abs()<=2)
+}
+
 struct Motion {
     overlay:Overlay,
     h:isize,
@@ -312,15 +330,33 @@ struct Motion {
     restoring:bool,
     start:Instant,
     duration:u64,
+    handoff:Option<RestoreHandoff>,
 }
 
 impl Motion {
     fn valid(&self)->bool {process(HWND(self.h as *mut _))==self.pid}
-    fn tick(&self)->bool{
+    fn tick(&mut self)->bool{
         if !self.valid(){return false;}
+        let hwnd=HWND(self.h as *mut _);
+        if let Some(handoff)=&mut self.handoff{
+            // Do not leave a fading picture in front of another app or
+            // reanimate a window that the user just minimized again.
+            if unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()
+                || GetForegroundWindow()!=hwnd}{return false;}
+            let elapsed=handoff.started.elapsed().as_millis() as u64;
+            if elapsed>=HANDOFF_MAX_MS{return false;}
+            if let Some(fade)=handoff.fading{
+                return (fade.elapsed().as_millis() as u64)<HANDOFF_FADE_MS+FRAME_MS as u64;
+            }
+            if elapsed>=HANDOFF_HOLD_MS{
+                if !self.overlay.genie.as_ref().is_some_and(|g|g.fade_handoff(HANDOFF_FADE_MS)){return false;}
+                handoff.fading=Some(Instant::now());
+            }
+            return true;
+        }
         // If Windows or the app changed the state in the meantime, do not
         // force a stale transition over the user.
-        if !unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){return false;}
+        if !unsafe{IsIconic(hwnd)}.as_bool(){return false;}
         if let Some(g)=&self.overlay.genie{
             // The timer is only a lifetime/validity watchdog. No per-frame
             // painting or transform updates for the Genie effect.
@@ -334,14 +370,41 @@ impl Motion {
         if !ok{crate::log::debug("window effect: renderer frame failed; finishing with native action");}
         ok
     }
+
+    /// Normal completed Genie restore only: hold its last open frame
+    /// above the newly restored window, allow DWM a presentation, then
+    /// fade out. Do not blend if Windows restored to different bounds or
+    /// focus was taken by another window.
+    fn begin_restore_handoff(&mut self)->bool{
+        if self.handoff.is_some() || !self.restoring || self.effect!=WindowEffect::Genie || !self.valid(){return false;}
+        let hwnd=HWND(self.h as *mut _);
+        if !unsafe{IsIconic(hwnd)}.as_bool(){return false;}
+        if !self.overlay.genie.as_ref().is_some_and(|g|g.hold_open()){return false;}
+        // Mark the action before activating: even a failed handoff must
+        // never issue a second restore in finish().
+        self.handoff=Some(RestoreHandoff{started:Instant::now(),fading:None});
+        let native=NativeTransitionGuard::acquire(hwnd,self.pid);
+        winwatch::activate(self.h);
+        flush_handoff();
+        drop(native);
+        if !self.valid() || unsafe{IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()
+            || GetForegroundWindow()!=hwnd}{return false;}
+        let displays:Vec<_>=crate::monitors::enumerate().into_iter().map(|m|m.rect).collect();
+        let actual=bounds(hwnd).and_then(|r|visible_genie_geometry(r,&displays)).map(|(r,_)|r);
+        if !actual.is_some_and(|r|matching_handoff_rect(r,self.from)){
+            crate::log::debug("genie: restored geometry changed, skipping image blend");
+            return false;
+        }
+        self.handoff=Some(RestoreHandoff{started:Instant::now(),fading:None});
+        true
+    }
+
     fn finish(self){
-        if self.restoring && self.valid() && unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){
+        if self.handoff.is_none() && self.restoring && self.valid() && unsafe{IsIconic(HWND(self.h as *mut _))}.as_bool(){
             let _native=if self.effect==WindowEffect::Genie{
                 NativeTransitionGuard::acquire(HWND(self.h as *mut _),self.pid)
             }else{None};
             winwatch::activate(self.h);
-            // Keep the completed picture visible through the real restore.
-            // Re-enable native transitions only after the handoff.
             if self.effect==WindowEffect::Genie{flush_handoff();}
         }
         // Overlay dropped even if the real window disappeared.
@@ -395,9 +458,19 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM)->LRESUL
         WM_TIMER if wp.0==TIMER=>{
             let old=ACTIVE.with(|a|{
                 let Ok(mut a)=a.try_borrow_mut()else{return None;};
-                if a.as_ref().is_some_and(|m|m.overlay.hwnd==hwnd && !m.tick()){a.take()}else{None}
+                if a.as_mut().is_some_and(|m|m.overlay.hwnd==hwnd && !m.tick()){a.take()}else{None}
             });
-            if let Some(m)=old{m.finish();}
+            if let Some(mut m)=old{
+                // Release the RefCell borrow before ShowWindow/activation:
+                // those APIs may send synchronous window messages.
+                if m.begin_restore_handoff(){
+                    ACTIVE.with(|a|{
+                        if let Ok(mut a)=a.try_borrow_mut(){
+                            if a.is_none(){*a=Some(m);}
+                        }
+                    });
+                }else{m.finish();}
+            }
             return LRESULT(0);
         }
         _=>{}
@@ -492,32 +565,49 @@ pub fn play(dev:&RenderDevice,cfg:&CustomCfg,h:isize,anchor:RectI,monitor:RectI,
         return false;
     }
     let duration=cfg.window_duration(restoring) as u64;
+    let genie_minimize=cfg.window_effect==WindowEffect::Genie && !restoring;
+    if genie_minimize{
+        // Present a stationary, fully open snapshot FIRST. Hide the real
+        // window while that image is covering it, and only THEN start
+        // the deformation clock. This prevents a shrinking overlay from
+        // revealing the still-open original for a frame.
+        flush_handoff();
+        let native=NativeTransitionGuard::acquire(hwnd,pid);
+        winwatch::minimize(h);
+        flush_handoff();
+        drop(native);
+        if process(hwnd)!=pid || !unsafe{IsIconic(hwnd)}.as_bool(){
+            // The user's minimize was already requested. Don't execute
+            // another native action if the window closed/changed state.
+            return true;
+        }
+        remember_location(h,pid,from,picture.clone());
+    }
     if let Some(g)=&mut overlay.genie{
-        // Present the first frame at the original coordinates before the
-        // actual window is minimized, avoiding a desktop flash.
-        if !restoring{flush_handoff();}
         if !g.start(duration,restoring){
             crate::log::debug("window effect: compositor start failed; using Windows");
-            return false;
+            // A Genie minimize already performed its native action.
+            return genie_minimize;
         }
     }
-    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration};
+    let motion=Motion{overlay,h,pid,from,to,side,effect:cfg.window_effect,restoring,start:Instant::now(),duration,handoff:None};
     ACTIVE.with(|a|*a.borrow_mut()=Some(motion));
-    if !restoring{
-        LOCATIONS.with(|c|{
-            let mut c=c.borrow_mut();
-            c.retain(|r|r.hwnd!=h);
-            c.push_back(Location{hwnd:h,pid,rect:from,picture});
-            while c.len()>REMEMBERED{c.pop_front();}
-        });
-        prune();
-        let _native=if cfg.window_effect==WindowEffect::Genie{
-            NativeTransitionGuard::acquire(hwnd,pid)
-        }else{None};
+    // Preserve the existing Scale/FadeScale path.
+    if !restoring && !genie_minimize{
+        remember_location(h,pid,from,picture);
         winwatch::minimize(h);
-        if cfg.window_effect==WindowEffect::Genie && _native.is_some(){flush_handoff();}
     }
     true
+}
+
+fn remember_location(h:isize,pid:u32,rect:RectI,picture:Option<genie::Snapshot>){
+    LOCATIONS.with(|c|{
+        let mut c=c.borrow_mut();
+        c.retain(|r|r.hwnd!=h);
+        c.push_back(Location{hwnd:h,pid,rect,picture});
+        while c.len()>REMEMBERED{c.pop_front();}
+    });
+    prune();
 }
 
 #[cfg(test)]
@@ -638,6 +728,15 @@ mod tests{
         let anchor=RectI{left:900,top:1035,right:970,bottom:1100};
         let (visible,_)=visible_genie_geometry(anchor,&[primary]).unwrap();
         assert!(inside(target_icon(visible),primary));
+    }
+    #[test]
+    fn restore_blend_only_matches_the_same_visible_window_rectangle(){
+        let r=RectI{left:-200,top:250,right:800,bottom:900};
+        assert!(matching_handoff_rect(r,r));
+        assert!(matching_handoff_rect(r,RectI{left:-198,bottom:898,..r}));
+        assert!(!matching_handoff_rect(r,RectI{left:-195,..r}));
+        // A restore to another snap zone or monitor must not leave a ghost.
+        assert!(!matching_handoff_rect(r,r.union(&RectI{left:-1200,top:0,right:1200,bottom:980})));
     }
     #[test]
     fn strips_start_and_end_at_exact_rectangles_on_all_edges(){
