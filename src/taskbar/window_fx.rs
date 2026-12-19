@@ -510,9 +510,10 @@ pub fn prune(){
         }
     });
 }
-pub fn forget_restored(h:isize){
+pub fn forget_restored(h:isize,seed_external:bool){
     prune();
     if !unsafe{IsIconic(HWND(h as *mut _))}.as_bool(){
+        if seed_external{seed_external_from_restore(h);}
         LOCATIONS.with(|c|c.borrow_mut().retain(|r|r.hwnd!=h));
     }
 }
@@ -587,11 +588,45 @@ fn active_motion()->bool{
     ACTIVE.with(|a|a.try_borrow().map_or(true,|a|a.is_some()))
 }
 
+pub fn external_capture_busy()->bool{active_motion()}
+
 pub fn external_needs_refresh(h:isize)->bool{
     let hwnd=HWND(h as *mut _);
     EXTERNAL.with(|c|!c.borrow().as_ref().is_some_and(|s|
         s.hwnd==h && s.pid==process(hwnd) && bounds(hwnd)==Some(s.full)
         && now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS))
+}
+
+/// A rapid second minimize can occur before WGC has captured the newly
+/// restored window. Reuse its already retained bitmap (not a new image) only
+/// if genuinely recent, the same process, and the same visible geometry.
+/// Never extend its original timestamp or steal a pending native minimize's
+/// foreground image.
+pub fn seed_external_from_restore(h:isize){
+    let hwnd=HWND(h as *mut _);
+    let pid=process(hwnd);
+    let mut affinity=0u32;
+    if pid==0 || pid==std::process::id() || unsafe{GetForegroundWindow()!=hwnd
+        || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}
+        || (unsafe{GetWindowDisplayAffinity(hwnd,&mut affinity)}.is_ok() && affinity!=0){return;}
+    let Some(full)=bounds(hwnd)else{return;};
+    let displays:Vec<_>=crate::monitors::enumerate().into_iter().map(|m|m.rect).collect();
+    let Some((visible,regions))=visible_genie_geometry(full,&displays)else{return;};
+    let saved=LOCATIONS.with(|c|c.borrow().iter().rev().find(|r|
+        r.hwnd==h && r.pid==pid && r.rect==visible).and_then(|r|r.picture.clone()));
+    let Some(picture)=saved else{return;};
+    let captured=picture.captured_at();
+    if now().saturating_sub(captured)>EXTERNAL_FRESH_MS || !picture.matches_regions(&regions){return;}
+    EXTERNAL.with(|c|{
+        let mut c=c.borrow_mut();
+        if c.as_ref().is_some_and(|s|
+            now().saturating_sub(s.captured)<=EXTERNAL_FRESH_MS &&
+            ((s.hwnd==h && s.pid==pid && s.full==full && s.captured>=captured)
+                || (s.hwnd!=h && process(HWND(s.hwnd as *mut _))==s.pid
+                    && unsafe{IsIconic(HWND(s.hwnd as *mut _))}.as_bool()))){return;}
+        *c=Some(ExternalSnapshot{hwnd:h,pid,full,visible,regions,captured,picture});
+        crate::log::debug(&format!("genie native: reused recent restore image hwnd={h} age_ms={}",now().saturating_sub(captured)));
+    });
 }
 
 // Called at a debounced foreground change / periodic refresh, never from
@@ -602,12 +637,18 @@ pub fn refresh_external(dev:&RenderDevice,cfg:&CustomCfg,h:isize){
     if active_motion(){return;}
     let hwnd=HWND(h as *mut _);
     let pid=process(hwnd);
-    clear_external();
     if pid==0 || pid==std::process::id() || unsafe{GetForegroundWindow()!=hwnd
         || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool()}{return;}
     let Some(full)=bounds(hwnd)else{return;};
     let displays:Vec<_>=crate::monitors::enumerate().into_iter().map(|m|m.rect).collect();
     let Some((visible,regions))=visible_genie_geometry(full,&displays)else{return;};
+    // Keep a matching recent image until the new capture succeeds. A failed
+    // refresh is not a reason to lose an otherwise usable snapshot.
+    EXTERNAL.with(|c|{
+        let mut c=c.borrow_mut();
+        if c.as_ref().is_some_and(|s|s.hwnd==h &&
+            (s.pid!=pid || s.full!=full || s.regions!=regions)){*c=None;}
+    });
     let started=now();
     let Some(picture)=genie::capture_cached(dev,hwnd,full,visible,&regions)else{
         crate::log::debug("genie native: no usable borderless foreground image");

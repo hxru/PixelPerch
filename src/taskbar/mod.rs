@@ -109,7 +109,8 @@ const TIMER_LANG: usize = 12;
 const TIMER_NET: usize = 14;
 const TIMER_TRAY_GUARD: usize = 31;
 const TIMER_GENIE_CACHE: usize = 73;
-const GENIE_CACHE_DEBOUNCE_MS:u32=350;
+const GENIE_CACHE_DEBOUNCE_MS:u32=150;
+const GENIE_CACHE_BUSY_RETRY_MS:u32=180;
 const GENIE_CACHE_REFRESH_MS:u32=4_000;
 const NET_MS: u32 = 1000;
 const LANG_MS: u32 = 300;
@@ -921,7 +922,7 @@ impl Host {
             self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
         }
         if front != self.front {
-            if let Some(h)=front{window_fx::forget_restored(h);}
+            if let Some(h)=front{window_fx::forget_restored(h,self.native_genie_enabled());}
             self.front = front;
             self.bars.iter().for_each(Bar::raise_strip);
             self.recheck_tray_settings();
@@ -1077,6 +1078,12 @@ impl Host {
         self.arm_genie_cache(GENIE_CACHE_REFRESH_MS);
         if !winwatch::sync_genie_hook(true){window_fx::clear_external();return;}
         window_fx::prune();
+        // Restore handoffs can still own the compositor when the first timer
+        // arrives. Retry shortly instead of silently waiting four seconds.
+        if window_fx::external_capture_busy(){
+            self.arm_genie_cache(GENIE_CACHE_BUSY_RETRY_MS);
+            return;
+        }
         let Some(h)=winwatch::foreground().filter(|h|self.tasks.window(*h).is_some() && !self.is_ours(*h))else{
             window_fx::clear_external();return;
         };
@@ -1090,6 +1097,9 @@ impl Host {
 
     fn on_native_genie_minimize(&mut self,h:isize,time:u32){
         if !self.native_genie_enabled(){window_fx::discard_external(h);return;}
+        // Focus may move as part of minimizing; do not depend on a separate
+        // foreground notification to prepare the next eligible window.
+        self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
         let Some(source)=window_fx::external_bounds(h)else{
             crate::log::debug(&format!("genie native: minimize event hwnd={h}; no fresh snapshot"));
             return;
@@ -1227,6 +1237,14 @@ impl Host {
                     self.on_window(h);
                 }
                 self.update_tasks(|t| t.set_active(w));
+                if self.native_genie_enabled(){
+                    // Shell activation is a second signal in case the App's
+                    // foreground message was coalesced during a restore.
+                    if let Some(h)=w.filter(|h|winwatch::foreground()==Some(*h)){
+                        window_fx::seed_external_from_restore(h);
+                        self.arm_genie_cache(GENIE_CACHE_DEBOUNCE_MS);
+                    }
+                }
                 self.saw_active();
                 self.redraw_all();
                 self.look_again();

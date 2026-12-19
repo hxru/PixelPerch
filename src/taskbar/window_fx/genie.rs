@@ -43,6 +43,7 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub(super) fn expired(&self)->bool{now().saturating_sub(self.made)>LIFETIME_MS}
+    pub(super) fn captured_at(&self)->u64{self.made}
     pub(super) fn matches_regions(&self,regions:&[RectI])->bool{self.regions.as_slice()==regions}
 }
 
